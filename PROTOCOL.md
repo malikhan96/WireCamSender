@@ -122,7 +122,7 @@ Immediately following byte 15:
 Every command is a UTF-8 JSON `ControlCommandEnvelope`:
 
 ```json
-// Switch to Wide 4K60, Intra-only HEVC at 80 Mbps
+// Switch to Wide 4K24 Cinema, 10-bit Apple Log HEVC, 180-degree shutter lock, 35mm crop
 {
   "id": "cmd-01",
   "type": "configureVideo",
@@ -130,12 +130,24 @@ Every command is a UTF-8 JSON `ControlCommandEnvelope`:
     "lens": "wide",
     "width": 3840,
     "height": 2160,
-    "fps": 60,
+    "fps": 24,
     "encoding": "hevc",
+    "colorProfile": "appleLog",
+    "zoomFactor": 1.46,
+    "shutterAngle180": true,
     "bitrateMbps": 80.0,
     "gopFrames": 1,
-    "stabilization": "off"
+    "stabilization": "cinematic"
   }
+}
+```
+
+```json
+// Smooth optical cinema rack-focus pull to lens position 0.85 over 0.85s
+{
+  "id": "cmd-01b",
+  "type": "rackFocus",
+  "rackFocus": { "targetLensPosition": 0.85, "durationSec": 0.85 }
 }
 ```
 

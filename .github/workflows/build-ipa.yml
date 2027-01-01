@@ -3,6 +3,10 @@ name: Build Unsigned iOS IPA
 on:
   push:
     branches: [ main, master ]
+    paths-ignore:
+      - 'README.md'
+      - 'PROTOCOL.md'
+      - 'docs/**'
   workflow_dispatch:
 
 permissions:
