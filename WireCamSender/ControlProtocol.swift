@@ -22,9 +22,19 @@ public enum CameraControlMode: String, Codable, Sendable {
     case manual
 }
 
-public enum StabilizationChoice: String, Codable, Sendable {
+public enum StabilizationChoice: String, Codable, CaseIterable, Sendable {
     case off
     case standard
+    case cinematic
+    case cinematicExtended
+    case action
+}
+
+public enum ColorProfileChoice: String, Codable, CaseIterable, Sendable {
+    case sdrRec709
+    case p3Wide
+    case hlgHDR
+    case appleLog
 }
 
 // MARK: - PC -> iPhone Control Commands (Stream Type 0x20)
@@ -34,6 +44,7 @@ public enum ControlCommandType: String, Codable, Sendable {
     case configureAudio
     case setExposure
     case setFocus
+    case rackFocus
     case setWhiteBalance
     case setTorch
     case setBlackoutMode
@@ -45,14 +56,21 @@ public struct VideoConfigPayload: Codable, Sendable {
     public var lens: LensChoice?
     public var width: Int?
     public var height: Int?
+    /// Supports cinema & broadcast cadences: 24, 25, 30, 60 fps.
     public var fps: Int?
     public var encoding: VideoEncodingMode?
-    /// Target average bitrate in Mbps (used for H.264/HEVC; e.g. 25..100 Mbps).
+    /// Target average bitrate in Mbps (used for H.264/HEVC; e.g. 25..150 Mbps).
     public var bitrateMbps: Double?
-    /// Keyframe interval in frames (1 = Intra-Only / All-I, 30 or 60 = ultra-low-latency IPPP).
+    /// Keyframe interval in frames (1 = Intra-Only / All-I, 24/30/60 = ultra-low-latency IPPP).
     public var gopFrames: Int?
-    /// Defaults to `.off` for zero extra stabilization buffering latency.
+    /// Hardware stabilization: `.off` (0-delay), `.standard`, `.cinematic`, `.cinematicExtended`, `.action`.
     public var stabilization: StabilizationChoice?
+    /// Color pipeline: `.sdrRec709`, `.p3Wide`, `.hlgHDR` (10-bit), `.appleLog` (10-bit iPhone 15 Pro+).
+    public var colorProfile: ColorProfileChoice?
+    /// Hardware ISP zoom factor on the active lens (e.g. 1.0 = 24mm, 1.17 = 28mm, 1.46 = 35mm, 2.0 = 48mm optical crop).
+    public var zoomFactor: Double?
+    /// When true, locks shutter speed to the 180-degree cinema shutter rule (`1 / (2 * fps)`).
+    public var shutterAngle180: Bool?
 
     public init(
         lens: LensChoice? = nil,
@@ -62,7 +80,10 @@ public struct VideoConfigPayload: Codable, Sendable {
         encoding: VideoEncodingMode? = nil,
         bitrateMbps: Double? = nil,
         gopFrames: Int? = nil,
-        stabilization: StabilizationChoice? = nil
+        stabilization: StabilizationChoice? = nil,
+        colorProfile: ColorProfileChoice? = nil,
+        zoomFactor: Double? = nil,
+        shutterAngle180: Bool? = nil
     ) {
         self.lens = lens
         self.width = width
@@ -72,6 +93,9 @@ public struct VideoConfigPayload: Codable, Sendable {
         self.bitrateMbps = bitrateMbps
         self.gopFrames = gopFrames
         self.stabilization = stabilization
+        self.colorProfile = colorProfile
+        self.zoomFactor = zoomFactor
+        self.shutterAngle180 = shutterAngle180
     }
 }
 
@@ -87,7 +111,7 @@ public struct ExposurePayload: Codable, Sendable {
     public var mode: CameraControlMode
     /// Manual ISO value (clamped to active format minISO...maxISO).
     public var iso: Float?
-    /// Manual shutter exposure duration in seconds (e.g. 0.008333 for 1/120s).
+    /// Manual shutter exposure duration in seconds (e.g. 0.020833 for 1/48s at 24fps).
     public var shutterDurationSec: Double?
     /// Optional exposure target bias (EV) when in `.auto` mode.
     public var exposureBias: Float?
@@ -97,6 +121,13 @@ public struct FocusPayload: Codable, Sendable {
     public var mode: CameraControlMode
     /// Manual lens focus position in [0.0 (near) ... 1.0 (infinity)].
     public var lensPosition: Float?
+}
+
+public struct RackFocusPayload: Codable, Sendable {
+    /// Target optical lens focus position in [0.0 ... 1.0].
+    public var targetLensPosition: Float
+    /// Smooth rack-focus pull duration in seconds (e.g. 0.8s).
+    public var durationSec: Double?
 }
 
 public struct WhiteBalancePayload: Codable, Sendable {
@@ -109,7 +140,7 @@ public struct WhiteBalancePayload: Codable, Sendable {
 
 public struct TorchPayload: Codable, Sendable {
     public var enabled: Bool
-    /// Torch intensity in (0.0...1.0]. Defaults to 0.5 if omitted.
+    /// Torch intensity in 0.01...1.0. Defaults to 0.5 if omitted.
     public var level: Float?
 }
 
@@ -126,6 +157,7 @@ public struct ControlCommandEnvelope: Codable, Sendable {
     public var audio: AudioConfigPayload?
     public var exposure: ExposurePayload?
     public var focus: FocusPayload?
+    public var rackFocus: RackFocusPayload?
     public var whiteBalance: WhiteBalancePayload?
     public var torch: TorchPayload?
     public var blackout: BlackoutPayload?
@@ -151,6 +183,9 @@ public struct LensCapability: Codable, Sendable {
     public var minExposureDurationSec: Double
     public var maxExposureDurationSec: Double
     public var hasTorch: Bool
+    public var supportsAppleLog: Bool
+    public var supportsHLGHDR: Bool
+    public var supportsP3WideColor: Bool
 }
 
 public struct DeviceCapabilities: Codable, Sendable {
@@ -175,6 +210,10 @@ public struct DeviceTelemetry: Codable, Sendable {
     public var height: Int
     public var fps: Int
     public var encoding: VideoEncodingMode
+    public var colorProfile: ColorProfileChoice
+    public var stabilization: StabilizationChoice
+    public var zoomFactor: Double
+    public var shutterAngle180: Bool
     public var bitrateMbps: Double
     public var gopFrames: Int
     public var audioEnabled: Bool
@@ -183,6 +222,7 @@ public struct DeviceTelemetry: Codable, Sendable {
     public var blackoutActive: Bool
     public var torchActive: Bool
     public var exposureMode: CameraControlMode
+    public var exposureBias: Float
     public var currentISO: Float
     public var currentShutterSec: Double
     public var focusMode: CameraControlMode

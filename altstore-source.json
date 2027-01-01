@@ -17,10 +17,10 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.1.0",
-          "buildVersion": "3",
+          "version": "1.2.0",
+          "buildVersion": "4",
           "date": "2027-01-01",
-          "localizedDescription": "Redesigned with native iOS Liquid Glass Pro Camera UI/UX: floating status/format/health glass pills, native pull-down Resolution/FPS/Codec menus, optical lens wheel + camera flip, tap-to-focus & long-press AE/AF lock reticle, inline Pro Exposure/Focus/WB drawer, Rule-of-Thirds grid, haptics, and zero-overhead OLED Blackout.",
+          "localizedDescription": "iPhone 15 Pro Cinema upgrade: Apple Log 10-bit HEVC Main10, HLG BT.2020 HDR, 24 fps Cinema + 180-degree shutter lock, 24/28/35/48mm optical focal wheel + pinch zoom, A-B optical rack-focus puller, Cinematic/Action stabilization, 2.39:1 Cinema Scope guides, and CoreMotion horizon level.",
           "downloadURL": "https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa",
           "size": 250000,
           "minOSVersion": "16.0"

@@ -14,9 +14,12 @@ public struct ActiveCaptureConfig: Sendable {
     public var height: Int = 1080
     public var fps: Int = 60
     public var encoding: VideoEncodingMode = .h264
+    public var colorProfile: ColorProfileChoice = .sdrRec709
+    public var stabilization: StabilizationChoice = .off
+    public var zoomFactor: Double = 1.0
+    public var shutterAngle180: Bool = false
     public var bitrateMbps: Double = 35.0
     public var gopFrames: Int = 30
-    public var stabilization: StabilizationChoice = .off
     public var audioEnabled: Bool = true
     public var audioSampleRate: Int = 48_000
     public var audioChannels: Int = 1
@@ -27,6 +30,7 @@ public struct SensorReadout: Sendable {
     public let config: ActiveCaptureConfig
     public let torchActive: Bool
     public let exposureMode: CameraControlMode
+    public let exposureBias: Float
     public let iso: Float
     public let shutterSec: Double
     public let focusMode: CameraControlMode
@@ -64,7 +68,7 @@ public protocol CameraCaptureEngineDelegate: AnyObject {
     func captureEngine(_ engine: CameraCaptureEngine, didEmitEvent name: String, detail: String?)
 }
 
-// MARK: - Hardware VideoToolbox Low-Latency Encoder (Zero B-Frames)
+// MARK: - Hardware VideoToolbox Low-Latency Encoder (8-bit & 10-bit Apple Log / HLG, Zero B-Frames)
 
 private final class HardwareVideoEncoder {
     typealias EncodedOutputHandler = (_ sampleBuffer: CMSampleBuffer, _ isHEVC: Bool, _ isKeyframe: Bool, _ discontinuity: Bool) -> Void
@@ -82,6 +86,7 @@ private final class HardwareVideoEncoder {
         height: Int,
         fps: Int,
         isHEVC: Bool,
+        colorProfile: ColorProfileChoice,
         bitrateMbps: Double,
         gopFrames: Int,
         onEncoded: @escaping EncodedOutputHandler
@@ -92,7 +97,7 @@ private final class HardwareVideoEncoder {
         let codecType: CMVideoCodecType = isHEVC ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264
         var compressionSession: VTCompressionSession?
 
-        // On iOS, VideoToolbox automatically uses the dedicated Apple hardware encoder.
+        // On iOS, VideoToolbox automatically uses the dedicated Apple hardware media engine.
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
             width: Int32(width),
@@ -111,7 +116,14 @@ private final class HardwareVideoEncoder {
         }
 
         self.session = vtSession
-        configure(session: vtSession, fps: fps, isHEVC: isHEVC, bitrateMbps: bitrateMbps, gopFrames: gopFrames)
+        configure(
+            session: vtSession,
+            fps: fps,
+            isHEVC: isHEVC,
+            colorProfile: colorProfile,
+            bitrateMbps: bitrateMbps,
+            gopFrames: gopFrames
+        )
         VTCompressionSessionPrepareToEncodeFrames(vtSession)
     }
 
@@ -123,6 +135,7 @@ private final class HardwareVideoEncoder {
         session: VTCompressionSession,
         fps: Int,
         isHEVC: Bool,
+        colorProfile: ColorProfileChoice,
         bitrateMbps: Double,
         gopFrames: Int
     ) {
@@ -145,17 +158,35 @@ private final class HardwareVideoEncoder {
         let dataRateLimits: [Int] = [bytesPerSecond, 1]
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_DataRateLimits, value: dataRateLimits as CFArray)
 
+        let is10BitProfile = (colorProfile == .appleLog || colorProfile == .hlgHDR)
         if isHEVC {
-            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_HEVC_Main_AutoLevel)
+            let profileLevel = is10BitProfile
+                ? kVTProfileLevel_HEVC_Main10_AutoLevel
+                : kVTProfileLevel_HEVC_Main_AutoLevel
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: profileLevel)
         } else {
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: kVTProfileLevel_H264_High_AutoLevel)
             VTSessionSetProperty(session, key: kVTCompressionPropertyKey_H264EntropyMode, value: kVTH264EntropyMode_CABAC)
         }
 
-        // Tag Rec.709 color signaling explicitly so the Windows decoder matches Apple's sensor matrix.
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
-        VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        // Tag color signaling so Windows decoders (FFmpeg/NVDEC/DaVinci) match Apple's exact color pipeline.
+        switch colorProfile {
+        case .appleLog:
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
+        case .hlgHDR:
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_2020)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_2100_HLG)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_2020)
+        case .p3Wide:
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_P3_D65)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        case .sdrRec709:
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_TransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_YCbCrMatrix, value: kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        }
     }
 
     func requestKeyframe(discontinuity: Bool = false) {
@@ -194,7 +225,6 @@ private final class HardwareVideoEncoder {
     func invalidate() {
         guard let vtSession = session else { return }
         session = nil
-        // VTCompressionSessionInvalidate synchronously stops further callbacks before returning.
         VTCompressionSessionInvalidate(vtSession)
     }
 
@@ -228,8 +258,9 @@ private final class HardwareVideoEncoder {
 
 // MARK: - CameraCaptureEngine
 
-/// Zero-storage, zero-filter AVFoundation sensor bridge that feeds `USBTransportServer` with
-/// monotonic `CMTime`-tagged video frames (H.264/HEVC or raw NV12/BGRA) and 48 kHz PCM audio.
+/// Zero-storage, zero-filter AVFoundation Pro Cinema sensor bridge supporting iPhone 15 Pro+
+/// Apple Log 10-bit, HLG HDR, 24 fps cinema cadence, 180-degree shutter lock, ISP optical focal
+/// lengths (24/28/35/48mm), Cinematic/Action stabilization, and smooth optical A-B rack focus.
 public final class CameraCaptureEngine: NSObject {
 
     public weak var delegate: CameraCaptureEngineDelegate?
@@ -246,7 +277,10 @@ public final class CameraCaptureEngine: NSObject {
     private let audioOutput = AVCaptureAudioDataOutput()
     private var activeVideoDevice: AVCaptureDevice?
 
-    // Encoder is accessed exclusively on `videoOutputQueue` (except thread-safe `requestKeyframe`).
+    // Smooth optical rack-focus timer (runs on sessionQueue)
+    private var rackFocusTimer: DispatchSourceTimer?
+
+    // Encoder is accessed exclusively on `videoOutputQueue`.
     private var encoder: HardwareVideoEncoder?
     private var stateLock = os_unfair_lock()
     private var config = ActiveCaptureConfig()
@@ -266,6 +300,8 @@ public final class CameraCaptureEngine: NSObject {
     }
 
     deinit {
+        rackFocusTimer?.cancel()
+        rackFocusTimer = nil
         for token in observers {
             NotificationCenter.default.removeObserver(token)
         }
@@ -307,6 +343,7 @@ public final class CameraCaptureEngine: NSObject {
     public func stop() {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.cancelRackFocusLocked()
             if self.captureSession.isRunning {
                 self.captureSession.stopRunning()
             }
@@ -321,6 +358,7 @@ public final class CameraCaptureEngine: NSObject {
     public func handleEnterBackground() {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            self.cancelRackFocusLocked()
             if self.captureSession.isRunning {
                 self.captureSession.stopRunning()
             }
@@ -353,13 +391,19 @@ public final class CameraCaptureEngine: NSObject {
         }
     }
 
-    // MARK: - Remote PC Control Commands
+    // MARK: - Remote PC & Local Cinema Control Commands
 
     public func applyVideoConfig(_ payload: VideoConfigPayload, completion: @escaping (Result<ActiveCaptureConfig, Error>) -> Void) {
         sessionQueue.async { [weak self] in
             guard let self else { return }
-            var updated = self.currentConfigSnapshot()
-            if let lens = payload.lens { updated.lens = lens }
+            let previous = self.currentConfigSnapshot()
+            var updated = previous
+            if let lens = payload.lens {
+                updated.lens = lens
+                if lens != previous.lens && payload.zoomFactor == nil {
+                    updated.zoomFactor = 1.0
+                }
+            }
             if let width = payload.width { updated.width = width }
             if let height = payload.height { updated.height = height }
             if let fps = payload.fps { updated.fps = fps }
@@ -367,18 +411,68 @@ public final class CameraCaptureEngine: NSObject {
             if let bitrate = payload.bitrateMbps { updated.bitrateMbps = max(2.0, min(200.0, bitrate)) }
             if let gop = payload.gopFrames { updated.gopFrames = max(1, min(300, gop)) }
             if let stab = payload.stabilization { updated.stabilization = stab }
+            if let color = payload.colorProfile { updated.colorProfile = color }
+            if let zoom = payload.zoomFactor { updated.zoomFactor = max(1.0, min(10.0, zoom)) }
+            if let angle180 = payload.shutterAngle180 { updated.shutterAngle180 = angle180 }
+
+            // 10-bit Apple Log and HLG HDR require HEVC Main10 (auto-promote from 8-bit H.264).
+            if (updated.colorProfile == .appleLog || updated.colorProfile == .hlgHDR) && updated.encoding == .h264 {
+                updated.encoding = .hevc
+            }
+
+            // Fast path: if ONLY zoomFactor or shutterAngle180 changed, apply smoothly without restarting session!
+            let needsSessionReconfig =
+                updated.lens != previous.lens ||
+                updated.width != previous.width ||
+                updated.height != previous.height ||
+                updated.fps != previous.fps ||
+                updated.encoding != previous.encoding ||
+                updated.colorProfile != previous.colorProfile ||
+                updated.stabilization != previous.stabilization ||
+                updated.bitrateMbps != previous.bitrateMbps ||
+                updated.gopFrames != previous.gopFrames
 
             do {
-                try self.configureCaptureSessionLocked(newConfig: updated)
-                if !self.captureSession.isRunning {
-                    self.captureSession.startRunning()
-                    self.setCaptureState("running")
+                if needsSessionReconfig {
+                    try self.configureCaptureSessionLocked(newConfig: updated)
+                    if !self.captureSession.isRunning {
+                        self.captureSession.startRunning()
+                        self.setCaptureState("running")
+                    }
+                } else {
+                    if updated.zoomFactor != previous.zoomFactor {
+                        try self.applyZoomLocked(factor: updated.zoomFactor, smooth: true)
+                    }
+                    if updated.shutterAngle180 != previous.shutterAngle180 {
+                        try self.applyShutterAngle180Locked(enabled: updated.shutterAngle180, fps: updated.fps)
+                    }
+                    os_unfair_lock_lock(&self.stateLock)
+                    self.config = updated
+                    os_unfair_lock_unlock(&self.stateLock)
                 }
+
                 let applied = self.currentConfigSnapshot()
                 self.delegate?.captureEngine(self, didUpdateConfig: applied)
                 completion(.success(applied))
             } catch {
                 completion(.failure(error))
+            }
+        }
+    }
+
+    public func setZoomFactor(_ factor: Double, smooth: Bool = true, completion: ((Bool) -> Void)? = nil) {
+        sessionQueue.async { [weak self] in
+            guard let self else { completion?(false); return }
+            do {
+                let actual = try self.applyZoomLocked(factor: factor, smooth: smooth)
+                os_unfair_lock_lock(&self.stateLock)
+                self.config.zoomFactor = actual
+                os_unfair_lock_unlock(&self.stateLock)
+                let cfg = self.currentConfigSnapshot()
+                self.delegate?.captureEngine(self, didUpdateConfig: cfg)
+                completion?(true)
+            } catch {
+                completion?(false)
             }
         }
     }
@@ -424,10 +518,15 @@ public final class CameraCaptureEngine: NSObject {
                         let clampedBias = max(device.minExposureTargetBias, min(device.maxExposureTargetBias, bias))
                         device.setExposureTargetBias(clampedBias, completionHandler: nil)
                     }
+                    os_unfair_lock_lock(&self.stateLock)
+                    self.config.shutterAngle180 = false
+                    os_unfair_lock_unlock(&self.stateLock)
+
                 case .locked:
                     if device.isExposureModeSupported(.locked) {
                         device.exposureMode = .locked
                     }
+
                 case .manual:
                     guard device.isExposureModeSupported(.custom) else {
                         throw CaptureEngineError.unsupportedControl("Custom exposure is not supported on this lens.")
@@ -469,6 +568,7 @@ public final class CameraCaptureEngine: NSObject {
                 completion(.failure(CaptureEngineError.unsupportedControl("No active camera device.")))
                 return
             }
+            self.cancelRackFocusLocked()
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
@@ -498,6 +598,62 @@ public final class CameraCaptureEngine: NSObject {
                 completion(.failure(error))
             }
         }
+    }
+
+    /// Performs a smooth, eased optical cinema rack-focus pull to `targetLensPosition` over `durationSec`.
+    public func rackFocus(to targetLensPosition: Float, durationSec: Double = 0.85, completion: @escaping (Result<Void, Error>) -> Void) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.activeVideoDevice else {
+                completion(.failure(CaptureEngineError.unsupportedControl("No active camera device.")))
+                return
+            }
+            guard device.isLockingFocusWithCustomLensPositionSupported else {
+                completion(.failure(CaptureEngineError.unsupportedControl("Optical rack focus is not supported on this lens.")))
+                return
+            }
+
+            self.cancelRackFocusLocked()
+
+            let startPos = max(0.0, min(1.0, device.lensPosition))
+            let endPos = max(0.0, min(1.0, targetLensPosition))
+            let totalDuration = max(0.15, min(5.0, durationSec))
+            let startTime = CFAbsoluteTimeGetCurrent()
+
+            os_unfair_lock_lock(&self.stateLock)
+            self.focusMode = .manual
+            os_unfair_lock_unlock(&self.stateLock)
+
+            let timer = DispatchSource.makeTimerSource(queue: self.sessionQueue)
+            timer.schedule(deadline: .now(), repeating: .milliseconds(16), leeway: .milliseconds(2))
+            timer.setEventHandler { [weak self] in
+                guard let self, let dev = self.activeVideoDevice else { return }
+                let elapsed = CFAbsoluteTimeGetCurrent() - startTime
+                let rawT = min(1.0, max(0.0, elapsed / totalDuration))
+                // Smooth cubic ease-in-out curve for cinema follow-focus feel.
+                let eased = rawT < 0.5
+                    ? 4.0 * rawT * rawT * rawT
+                    : 1.0 - pow(-2.0 * rawT + 2.0, 3.0) / 2.0
+                let pos = startPos + Float(eased) * (endPos - startPos)
+
+                do {
+                    try dev.lockForConfiguration()
+                    dev.setFocusModeLocked(lensPosition: pos, completionHandler: nil)
+                    dev.unlockForConfiguration()
+                } catch {}
+
+                if rawT >= 1.0 {
+                    self.cancelRackFocusLocked()
+                }
+            }
+            self.rackFocusTimer = timer
+            timer.resume()
+            completion(.success(()))
+        }
+    }
+
+    private func cancelRackFocusLocked() {
+        rackFocusTimer?.cancel()
+        rackFocusTimer = nil
     }
 
     public func applyWhiteBalance(_ payload: WhiteBalancePayload, completion: @escaping (Result<Void, Error>) -> Void) {
@@ -580,6 +736,7 @@ public final class CameraCaptureEngine: NSObject {
                 completion?(false)
                 return
             }
+            self.cancelRackFocusLocked()
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
@@ -604,10 +761,10 @@ public final class CameraCaptureEngine: NSObject {
                 os_unfair_lock_lock(&self.stateLock)
                 self.focusMode = lock ? .locked : .auto
                 self.exposureMode = lock ? .locked : .auto
+                self.config.shutterAngle180 = false
                 os_unfair_lock_unlock(&self.stateLock)
 
                 if lock {
-                    // Lock AE/AF once autofocus settles (~350ms) so the locked reticle holds cleanly.
                     self.sessionQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                         guard let self, let dev = self.activeVideoDevice else { return }
                         do {
@@ -637,6 +794,19 @@ public final class CameraCaptureEngine: NSObject {
         )
     }
 
+    public func activeLensSupportsAppleLog() -> Bool {
+        guard let device = activeVideoDevice else { return false }
+        if #available(iOS 17.0, *) {
+            return device.formats.contains { $0.supportedColorSpaces.contains(.appleLog) }
+        }
+        return false
+    }
+
+    public func activeLensSupportsHLG() -> Bool {
+        guard let device = activeVideoDevice else { return false }
+        return device.formats.contains { $0.supportedColorSpaces.contains(.HLG_BT2020) }
+    }
+
     // MARK: - Telemetry & Capability Queries
 
     public func collectCapabilities() -> DeviceCapabilities {
@@ -648,6 +818,9 @@ public final class CameraCaptureEngine: NSObject {
             var maxH = 0
             var maxFPS1080 = 0
             var maxFPS4K = 0
+            var hasAppleLog = false
+            var hasHLG = false
+            var hasP3 = false
 
             for format in device.formats {
                 let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
@@ -663,6 +836,11 @@ public final class CameraCaptureEngine: NSObject {
                 } else if w == 3840 && h == 2160 {
                     maxFPS4K = max(maxFPS4K, bestFPS)
                 }
+                if #available(iOS 17.0, *) {
+                    if format.supportedColorSpaces.contains(.appleLog) { hasAppleLog = true }
+                }
+                if format.supportedColorSpaces.contains(.HLG_BT2020) { hasHLG = true }
+                if format.supportedColorSpaces.contains(.P3_D65) { hasP3 = true }
             }
 
             let activeFmt = device.activeFormat
@@ -676,7 +854,10 @@ public final class CameraCaptureEngine: NSObject {
                 maxISO: activeFmt.maxISO,
                 minExposureDurationSec: CMTimeGetSeconds(activeFmt.minExposureDuration),
                 maxExposureDurationSec: CMTimeGetSeconds(activeFmt.maxExposureDuration),
-                hasTorch: device.hasTorch
+                hasTorch: device.hasTorch,
+                supportsAppleLog: hasAppleLog,
+                supportsHLGHDR: hasHLG,
+                supportsP3WideColor: hasP3
             ))
         }
 
@@ -705,6 +886,7 @@ public final class CameraCaptureEngine: NSObject {
         let device = activeVideoDevice
         let iso = device?.iso ?? 0
         let shutter = device.map { CMTimeGetSeconds($0.exposureDuration) } ?? 0
+        let expBias = device?.exposureTargetBias ?? 0
         let lensPos = device?.lensPosition ?? 0
         let torchOn = device?.isTorchActive ?? false
 
@@ -726,6 +908,7 @@ public final class CameraCaptureEngine: NSObject {
             config: cfg,
             torchActive: torchOn,
             exposureMode: expMode,
+            exposureBias: expBias,
             iso: iso,
             shutterSec: shutter,
             focusMode: focMode,
@@ -743,7 +926,9 @@ public final class CameraCaptureEngine: NSObject {
             throw CaptureEngineError.deviceNotAvailable(newConfig.lens)
         }
 
-        // Invalidate existing encoder before reconfiguring session dimensions/codec.
+        cancelRackFocusLocked()
+
+        // Invalidate existing encoder before reconfiguring session dimensions/codec/color.
         videoOutputQueue.sync {
             self.encoder?.invalidate()
             self.encoder = nil
@@ -779,10 +964,25 @@ public final class CameraCaptureEngine: NSObject {
             }
         }
 
-        // 3. Video Data Output (strictly drop late frames, zero CoreImage/Metal filters)
-        let desiredPixelFormat: OSType = (newConfig.encoding == .rawBGRA)
-            ? kCVPixelFormatType_32BGRA
-            : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        // 3. Select best sensor format, FPS, and color space (including 10-bit Apple Log / HLG HDR)
+        let appliedFormat = try selectBestFormat(
+            on: videoDevice,
+            targetWidth: newConfig.width,
+            targetHeight: newConfig.height,
+            targetFPS: newConfig.fps,
+            requestedColorProfile: newConfig.colorProfile
+        )
+
+        // 4. Video Data Output (strictly drop late frames, zero CoreImage/Metal filters)
+        let is10Bit = (appliedFormat.colorProfile == .appleLog || appliedFormat.colorProfile == .hlgHDR)
+        let desiredPixelFormat: OSType
+        if newConfig.encoding == .rawBGRA {
+            desiredPixelFormat = kCVPixelFormatType_32BGRA
+        } else if is10Bit && newConfig.encoding == .hevc {
+            desiredPixelFormat = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+        } else {
+            desiredPixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        }
 
         videoOutput.alwaysDiscardsLateVideoFrames = true
         videoOutput.videoSettings = [
@@ -797,7 +997,7 @@ public final class CameraCaptureEngine: NSObject {
             captureSession.addOutput(videoOutput)
         }
 
-        // 4. Audio Data Output
+        // 5. Audio Data Output
         audioOutput.setSampleBufferDelegate(self, queue: audioOutputQueue)
         if !captureSession.outputs.contains(audioOutput) {
             if captureSession.canAddOutput(audioOutput) {
@@ -805,18 +1005,10 @@ public final class CameraCaptureEngine: NSObject {
             }
         }
 
-        // 5. Select exact sensor format & FPS on videoDevice
-        let appliedFormat = try selectBestFormat(
-            on: videoDevice,
-            targetWidth: newConfig.width,
-            targetHeight: newConfig.height,
-            targetFPS: newConfig.fps
-        )
-
-        // 6. Configure connection for native zero-rotation landscape sensor readout & zero stabilization delay
+        // 6. Configure connection for native landscape sensor readout & Cinema stabilization mode
         if let connection = videoOutput.connection(with: .video) {
             if connection.isVideoStabilizationSupported {
-                connection.preferredVideoStabilizationMode = (newConfig.stabilization == .standard) ? .standard : .off
+                connection.preferredVideoStabilizationMode = mapStabilizationMode(newConfig.stabilization)
             }
             if #available(iOS 17.0, *) {
                 if connection.isVideoRotationAngleSupported(0) {
@@ -834,20 +1026,30 @@ public final class CameraCaptureEngine: NSObject {
 
         captureSession.commitConfiguration()
 
-        // Save actual applied dimensions & FPS
+        // 7. Apply ISP focal-length zoom and 180-degree shutter lock if enabled
+        let appliedZoom = (try? applyZoomLocked(factor: newConfig.zoomFactor, smooth: false)) ?? 1.0
+        if newConfig.shutterAngle180 {
+            try? applyShutterAngle180Locked(enabled: true, fps: appliedFormat.fps)
+        }
+
+        // Save actual applied parameters
         var finalConfig = newConfig
         finalConfig.width = appliedFormat.width
         finalConfig.height = appliedFormat.height
         finalConfig.fps = appliedFormat.fps
+        finalConfig.colorProfile = appliedFormat.colorProfile
+        finalConfig.zoomFactor = appliedZoom
 
         os_unfair_lock_lock(&stateLock)
         self.config = finalConfig
-        self.exposureMode = .auto
+        if !finalConfig.shutterAngle180 {
+            self.exposureMode = .auto
+        }
         self.focusMode = .auto
         self.whiteBalanceMode = .auto
         os_unfair_lock_unlock(&stateLock)
 
-        // 7. Create VideoToolbox hardware encoder if using H.264 / HEVC
+        // 8. Create VideoToolbox hardware encoder (8-bit or 10-bit HEVC Main10) if using H.264 / HEVC
         if finalConfig.encoding == .h264 || finalConfig.encoding == .hevc {
             let isHEVC = (finalConfig.encoding == .hevc)
             videoOutputQueue.sync {
@@ -856,6 +1058,7 @@ public final class CameraCaptureEngine: NSObject {
                     height: finalConfig.height,
                     fps: finalConfig.fps,
                     isHEVC: isHEVC,
+                    colorProfile: finalConfig.colorProfile,
                     bitrateMbps: finalConfig.bitrateMbps,
                     gopFrames: finalConfig.gopFrames
                 ) { [weak self] sampleBuffer, isHEVC, isKeyframe, discontinuity in
@@ -870,15 +1073,95 @@ public final class CameraCaptureEngine: NSObject {
         }
     }
 
+    private func mapStabilizationMode(_ choice: StabilizationChoice) -> AVCaptureVideoStabilizationMode {
+        switch choice {
+        case .off:
+            return .off
+        case .standard:
+            return .standard
+        case .cinematic:
+            return .cinematic
+        case .cinematicExtended:
+            return .cinematicExtended
+        case .action:
+            if #available(iOS 18.0, *) {
+                return .cinematicExtendedEnhanced
+            }
+            return .cinematicExtended
+        }
+    }
+
+    @discardableResult
+    private func applyZoomLocked(factor: Double, smooth: Bool) throws -> Double {
+        guard let device = activeVideoDevice else { return 1.0 }
+        let maxAllowed = min(Double(device.activeFormat.videoMaxZoomFactor), 10.0)
+        let clamped = CGFloat(max(1.0, min(maxAllowed, factor)))
+
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+        if device.isRampingVideoZoom {
+            device.cancelVideoZoomRamp()
+        }
+        if smooth {
+            device.ramp(toVideoZoomFactor: clamped, withRate: 6.0)
+        } else {
+            device.videoZoomFactor = clamped
+        }
+        return Double(clamped)
+    }
+
+    private func applyShutterAngle180Locked(enabled: Bool, fps: Int) throws {
+        guard let device = activeVideoDevice else { return }
+        try device.lockForConfiguration()
+        defer { device.unlockForConfiguration() }
+
+        if enabled, device.isExposureModeSupported(.custom) {
+            let format = device.activeFormat
+            let idealSec = 1.0 / (2.0 * Double(max(1, fps))) // 180-degree shutter rule
+            let minSec = CMTimeGetSeconds(format.minExposureDuration)
+            let maxSec = CMTimeGetSeconds(format.maxExposureDuration)
+            let clampedSec = max(minSec, min(maxSec, idealSec))
+            let duration = CMTimeMakeWithSeconds(clampedSec, preferredTimescale: 1_000_000)
+            let currentISO = max(format.minISO, min(format.maxISO, device.iso))
+            device.setExposureModeCustom(duration: duration, iso: currentISO, completionHandler: nil)
+
+            os_unfair_lock_lock(&stateLock)
+            exposureMode = .manual
+            os_unfair_lock_unlock(&stateLock)
+        } else if device.isExposureModeSupported(.continuousAutoExposure) {
+            device.exposureMode = .continuousAutoExposure
+            os_unfair_lock_lock(&stateLock)
+            exposureMode = .auto
+            os_unfair_lock_unlock(&stateLock)
+        }
+    }
+
     private func selectBestFormat(
         on device: AVCaptureDevice,
         targetWidth: Int,
         targetHeight: Int,
-        targetFPS: Int
-    ) throws -> (width: Int, height: Int, fps: Int) {
+        targetFPS: Int,
+        requestedColorProfile: ColorProfileChoice
+    ) throws -> (width: Int, height: Int, fps: Int, colorProfile: ColorProfileChoice) {
         let desiredFPS = Double(targetFPS)
+        let wants10Bit = (requestedColorProfile == .appleLog || requestedColorProfile == .hlgHDR)
 
-        // Score formats: exact dimension match > SDR 8-bit 420f/420v > covers desired FPS > non-binned.
+        let desiredColorSpace: AVCaptureColorSpace
+        switch requestedColorProfile {
+        case .appleLog:
+            if #available(iOS 17.0, *) {
+                desiredColorSpace = .appleLog
+            } else {
+                desiredColorSpace = .P3_D65
+            }
+        case .hlgHDR:
+            desiredColorSpace = .HLG_BT2020
+        case .p3Wide:
+            desiredColorSpace = .P3_D65
+        case .sdrRec709:
+            desiredColorSpace = .sRGB
+        }
+
         var bestFormat: AVCaptureDevice.Format?
         var bestScore: Int = Int.min
         var bestDims: (Int, Int) = (targetWidth, targetHeight)
@@ -887,9 +1170,10 @@ public final class CameraCaptureEngine: NSObject {
         for format in device.formats {
             let desc = format.formatDescription
             let subType = CMFormatDescriptionGetMediaSubType(desc)
-            // Prefer 8-bit 420 SDR formats so VideoToolbox H.264/HEVC & NV12 need zero pixel conversion.
             let is8Bit420 = (subType == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                 || subType == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            let is10Bit420 = (subType == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                || subType == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange)
 
             let dims = CMVideoFormatDescriptionGetDimensions(desc)
             let w = Int(dims.width)
@@ -899,6 +1183,7 @@ public final class CameraCaptureEngine: NSObject {
                 $0.minFrameRate <= desiredFPS && desiredFPS <= $0.maxFrameRate
             }
             let maxSupportedFPS = format.videoSupportedFrameRateRanges.map { Int($0.maxFrameRate.rounded()) }.max() ?? 30
+            let supportsColor = format.supportedColorSpaces.contains(desiredColorSpace)
 
             var score = 0
             if w == targetWidth && h == targetHeight {
@@ -907,10 +1192,15 @@ public final class CameraCaptureEngine: NSObject {
                 let pixelDiff = abs((w * h) - (targetWidth * targetHeight)) / 1000
                 score -= pixelDiff
             }
-            if supportsExactFPS { score += 20_000 }
-            if is8Bit420 { score += 5_000 }
+            if supportsExactFPS { score += 25_000 }
+            if supportsColor { score += 30_000 }
+            if wants10Bit {
+                if is10Bit420 { score += 10_000 }
+            } else {
+                if is8Bit420 { score += 5_000 }
+                if format.isVideoHDRSupported { score -= 250 }
+            }
             if !format.isVideoBinned { score += 1_000 }
-            if format.isVideoHDRSupported { score -= 250 } // Slightly prefer clean SDR pipeline
 
             if score > bestScore {
                 bestScore = score
@@ -921,31 +1211,50 @@ public final class CameraCaptureEngine: NSObject {
         }
 
         guard let chosen = bestFormat else {
-            return (targetWidth, targetHeight, targetFPS)
+            return (targetWidth, targetHeight, targetFPS, .sdrRec709)
         }
 
         try device.lockForConfiguration()
         defer { device.unlockForConfiguration() }
 
         device.activeFormat = chosen
-        if chosen.isVideoHDRSupported {
-            device.automaticallyAdjustsVideoHDREnabled = false
-            device.isVideoHDREnabled = false
+
+        // Resolve actual applied color space on the chosen sensor format
+        let appliedProfile: ColorProfileChoice
+        if chosen.supportedColorSpaces.contains(desiredColorSpace) {
+            if chosen.isVideoHDRSupported {
+                device.automaticallyAdjustsVideoHDREnabled = false
+                device.isVideoHDREnabled = (requestedColorProfile == .hlgHDR)
+            }
+            device.activeColorSpace = desiredColorSpace
+            appliedProfile = requestedColorProfile
+        } else {
+            if chosen.isVideoHDRSupported {
+                device.automaticallyAdjustsVideoHDREnabled = false
+                device.isVideoHDREnabled = false
+            }
+            if chosen.supportedColorSpaces.contains(.P3_D65) && requestedColorProfile != .sdrRec709 {
+                device.activeColorSpace = .P3_D65
+                appliedProfile = .p3Wide
+            } else {
+                device.activeColorSpace = .sRGB
+                appliedProfile = .sdrRec709
+            }
         }
+
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, bestFPS)))
         device.activeVideoMinFrameDuration = frameDuration
         device.activeVideoMaxFrameDuration = frameDuration
 
-        return (bestDims.0, bestDims.1, bestFPS)
+        return (bestDims.0, bestDims.1, bestFPS, appliedProfile)
     }
 
     private func configureAudioSession() throws {
         let audioSession = AVAudioSession.sharedInstance()
         let cfg = currentConfigSnapshot()
-        // `.record` + `.measurement` disables iOS AGC, noise suppression, and dynamic compression for clean raw PCM.
         try audioSession.setCategory(.record, mode: .measurement, options: [])
         try audioSession.setPreferredSampleRate(Double(cfg.audioSampleRate))
-        try audioSession.setPreferredIOBufferDuration(0.005) // 5 ms buffer for deterministic latency
+        try audioSession.setPreferredIOBufferDuration(0.005)
         try audioSession.setActive(true, options: [])
     }
 
@@ -990,7 +1299,6 @@ public final class CameraCaptureEngine: NSObject {
                 completion(true)
             case .notDetermined:
                 AVCaptureDevice.requestAccess(for: .audio) { _ in
-                    // Camera can still run even if user declines microphone.
                     completion(true)
                 }
             default:
@@ -1020,7 +1328,6 @@ public final class CameraCaptureEngine: NSObject {
     ) {
         guard transport.isClientConnected else { return }
 
-        // Check socket backpressure before framing so we never queue behind a stalled USB link.
         guard transport.canAcceptVideoFrame(isRaw: false) else {
             transport.recordExternalVideoDrop()
             return
@@ -1099,10 +1406,8 @@ public final class CameraCaptureEngine: NSObject {
 
         let pcm16Data: Data
         if isSignedInt && asbd.mBitsPerChannel == 16 && !isBigEndian {
-            // Fast path: native iOS mic hardware already outputs 16-bit signed LE PCM.
             pcm16Data = Data(bytes: rawPtr, count: dataLength)
         } else if isFloat && asbd.mBitsPerChannel == 32 {
-            // Fallback path: convert 32-bit float PCM inline to 16-bit signed LE PCM.
             let sampleCount = dataLength / MemoryLayout<Float>.size
             let floatPtr = UnsafeRawPointer(rawPtr).assumingMemoryBound(to: Float.self)
             var outData = Data(count: sampleCount * MemoryLayout<Int16>.size)
