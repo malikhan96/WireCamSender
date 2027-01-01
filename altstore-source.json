@@ -1,0 +1,38 @@
+{
+  "name": "WireCamSender Official Source",
+  "subtitle": "Ultra-low-latency wired USB camera & 48 kHz PCM audio bridge for Windows PCs",
+  "description": "Official AltStore / SideStore source for WireCamSender (iOS 16+).",
+  "iconURL": "https://raw.githubusercontent.com/malikhan96/WireCamSender/main/icon.png",
+  "website": "https://github.com/malikhan96/WireCamSender",
+  "tintColor": "#0FA3B1",
+  "apps": [
+    {
+      "name": "WireCamSender",
+      "bundleIdentifier": "com.wirecam.sender",
+      "developerName": "malikhan96",
+      "subtitle": "Wired USB Camera & 48 kHz PCM Bridge",
+      "localizedDescription": "Turns your iPhone into a zero-overhead wired USB camera sensor streaming clean H.264/HEVC (zero B-frames) or raw NV12/BGRA video and uncompressed 48 kHz PCM audio over Apple usbmuxd to Windows. Includes on-device lens/resolution/torch controls, remote PC AE/AF/WB control, thermal/battery telemetry, and OLED blackout mode.",
+      "iconURL": "https://raw.githubusercontent.com/malikhan96/WireCamSender/main/icon.png",
+      "tintColor": "#0FA3B1",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "1.0.1",
+          "buildVersion": "2",
+          "date": "2027-01-01",
+          "localizedDescription": "Added custom iOS AppIcon, on-device Lens (0.5x/1x/Tele/Front), 1080p60/4K60, Torch, and OLED Blackout quick controls.",
+          "downloadURL": "https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa",
+          "size": 250000,
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "Streams clean camera frames over USB to your Windows PC with zero on-device recording.",
+          "NSMicrophoneUsageDescription": "Streams uncompressed 48 kHz PCM audio over USB alongside your camera feed."
+        }
+      }
+    }
+  ]
+}

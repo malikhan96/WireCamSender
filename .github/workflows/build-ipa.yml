@@ -35,13 +35,27 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package WireCamSender.ipa
+      - name: Package WireCamSender.ipa and update AltStore source metadata
         run: |
           mkdir -p dist/Payload
           cp -R build/Build/Products/Release-iphoneos/WireCamSender.app dist/Payload/
           cd dist
           zip -qry ../WireCamSender.ipa Payload
-          ls -lh ../WireCamSender.ipa
+          cd ..
+          ls -lh WireCamSender.ipa
+
+          IPA_SIZE=$(stat -f%z WireCamSender.ipa)
+          BUILD_DATE=$(date -u +"%Y-%m-%d")
+          python3 -c "
+          import json
+          with open('altstore-source.json', 'r') as f:
+              data = json.load(f)
+          data['apps'][0]['versions'][0]['size'] = int('${IPA_SIZE}')
+          data['apps'][0]['versions'][0]['date'] = '${BUILD_DATE}'
+          with open('altstore-source.json', 'w') as f:
+              json.dump(data, f, indent=2)
+          print('Updated altstore-source.json size=${IPA_SIZE} date=${BUILD_DATE}')
+          "
 
       - name: Upload WireCamSender.ipa artifact
         uses: actions/upload-artifact@v4
@@ -50,14 +64,14 @@ jobs:
           path: WireCamSender.ipa
           if-no-files-found: error
 
-      - name: Publish WireCamSender.ipa to GitHub Release
+      - name: Publish WireCamSender.ipa and AltStore source to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest WireCamSender.ipa --clobber
+            gh release upload latest WireCamSender.ipa altstore-source.json --clobber
           else
-            gh release create latest WireCamSender.ipa \
+            gh release create latest WireCamSender.ipa altstore-source.json \
               --title "WireCamSender iOS IPA (Latest)" \
-              --notes "Unsigned Release build of WireCamSender for iOS 16+. Install on iPhone from Windows using Sideloadly or AltStore with your Apple ID."
+              --notes "Unsigned Release build of WireCamSender v1.0.1 for iOS 16+. Install on iPhone using Sideloadly (Windows/macOS) or add altstore-source.json in AltStore / SideStore."
           fi

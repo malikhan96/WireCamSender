@@ -3,7 +3,8 @@ import AVFoundation
 
 /// Ultra-lightweight UIKit host controller for WireCamSender.
 /// Manages USB transport + camera capture orchestration, thermal/battery telemetry,
-/// auto-lock prevention, and OLED blackout battery-saver mode (detaching preview rendering).
+/// quick on-device sensor controls (synced with remote PC commands), auto-lock prevention,
+/// and OLED blackout battery-saver mode (detaching preview rendering).
 public final class MinimalViewController: UIViewController {
 
     private let transport: USBTransportServer
@@ -15,6 +16,12 @@ public final class MinimalViewController: UIViewController {
     private let streamInfoLabel = UILabel()
     private let statsLabel = UILabel()
     private let thermalBatteryLabel = UILabel()
+
+    private let bottomBar = UIView()
+    private let lensStack = UIStackView()
+    private var lensButtons: [LensChoice: UIButton] = [:]
+    private let resolutionButton = UIButton(type: .system)
+    private let torchButton = UIButton(type: .system)
     private let blackoutButton = UIButton(type: .system)
     private let wakeHintLabel = UILabel()
 
@@ -63,6 +70,7 @@ public final class MinimalViewController: UIViewController {
 
         setupPreviewLayer()
         setupMinimalHUD()
+        setupBottomControls()
         setupGestures()
         registerSystemObservers()
 
@@ -75,6 +83,7 @@ public final class MinimalViewController: UIViewController {
                 guard let self else { return }
                 switch result {
                 case .success:
+                    self.populateAvailableLensButtons()
                     self.refreshHUD()
                 case .failure(let error):
                     self.statusBadge.text = "CAMERA ERROR: \(error.localizedDescription)"
@@ -104,7 +113,7 @@ public final class MinimalViewController: UIViewController {
 
     private func setupMinimalHUD() {
         hudContainer.translatesAutoresizingMaskIntoConstraints = false
-        hudContainer.backgroundColor = UIColor.black.withAlphaComponent(0.62)
+        hudContainer.backgroundColor = UIColor.black.withAlphaComponent(0.65)
         hudContainer.layer.cornerRadius = 10
         view.addSubview(hudContainer)
 
@@ -113,7 +122,7 @@ public final class MinimalViewController: UIViewController {
 
         statusBadge.font = titleFont
         statusBadge.textColor = .systemYellow
-        statusBadge.text = "USB LISTENING :\(transport.port)"
+        statusBadge.text = "USB LISTENING (127.0.0.1:\(transport.port))"
 
         streamInfoLabel.font = monoFont
         streamInfoLabel.textColor = .white
@@ -127,39 +136,21 @@ public final class MinimalViewController: UIViewController {
         thermalBatteryLabel.textColor = UIColor(white: 0.85, alpha: 1.0)
         thermalBatteryLabel.text = "Thermal: nominal | Batt: --%"
 
-        var buttonConfig = UIButton.Configuration.filled()
-        buttonConfig.title = "OLED Blackout"
-        buttonConfig.baseForegroundColor = .white
-        buttonConfig.baseBackgroundColor = UIColor(white: 0.16, alpha: 0.95)
-        buttonConfig.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
-        buttonConfig.cornerStyle = .medium
-        buttonConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var outgoing = incoming
-            outgoing.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .semibold)
-            return outgoing
-        }
-        blackoutButton.configuration = buttonConfig
-        blackoutButton.layer.borderWidth = 1
-        blackoutButton.layer.borderColor = UIColor(white: 0.35, alpha: 1.0).cgColor
-        blackoutButton.layer.cornerRadius = 8
-        blackoutButton.addTarget(self, action: #selector(didTapBlackoutButton), for: .touchUpInside)
-
         let stack = UIStackView(arrangedSubviews: [
             statusBadge,
             streamInfoLabel,
             statsLabel,
-            thermalBatteryLabel,
-            blackoutButton
+            thermalBatteryLabel
         ])
         stack.axis = .vertical
-        stack.spacing = 6
+        stack.spacing = 5
         stack.alignment = .leading
         stack.translatesAutoresizingMaskIntoConstraints = false
         hudContainer.addSubview(stack)
 
         wakeHintLabel.translatesAutoresizingMaskIntoConstraints = false
         wakeHintLabel.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        wakeHintLabel.textColor = UIColor(white: 0.25, alpha: 1.0)
+        wakeHintLabel.textColor = UIColor(white: 0.30, alpha: 1.0)
         wakeHintLabel.text = "Double-tap to wake screen"
         wakeHintLabel.alpha = 0
         view.addSubview(wakeHintLabel)
@@ -179,6 +170,99 @@ public final class MinimalViewController: UIViewController {
         ])
     }
 
+    private func setupBottomControls() {
+        bottomBar.translatesAutoresizingMaskIntoConstraints = false
+        bottomBar.backgroundColor = UIColor.black.withAlphaComponent(0.68)
+        bottomBar.layer.cornerRadius = 12
+        view.addSubview(bottomBar)
+
+        lensStack.axis = .horizontal
+        lensStack.spacing = 6
+        lensStack.alignment = .center
+
+        configurePillButton(resolutionButton, title: "1080p60", active: false)
+        resolutionButton.addTarget(self, action: #selector(didTapResolutionToggle), for: .touchUpInside)
+
+        configurePillButton(torchButton, title: "Torch", active: false)
+        torchButton.addTarget(self, action: #selector(didTapTorchToggle), for: .touchUpInside)
+
+        configurePillButton(blackoutButton, title: "OLED Blackout", active: false)
+        blackoutButton.addTarget(self, action: #selector(didTapBlackoutButton), for: .touchUpInside)
+
+        let actionRow = UIStackView(arrangedSubviews: [resolutionButton, torchButton, blackoutButton])
+        actionRow.axis = .horizontal
+        actionRow.spacing = 8
+        actionRow.alignment = .center
+
+        let outerStack = UIStackView(arrangedSubviews: [lensStack, actionRow])
+        outerStack.axis = .vertical
+        outerStack.spacing = 8
+        outerStack.alignment = .center
+        outerStack.translatesAutoresizingMaskIntoConstraints = false
+        bottomBar.addSubview(outerStack)
+
+        NSLayoutConstraint.activate([
+            bottomBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            bottomBar.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            bottomBar.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+
+            outerStack.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 10),
+            outerStack.bottomAnchor.constraint(equalTo: bottomBar.bottomAnchor, constant: -10),
+            outerStack.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 12),
+            outerStack.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -12)
+        ])
+
+        populateAvailableLensButtons()
+    }
+
+    private func populateAvailableLensButtons() {
+        for subview in lensStack.arrangedSubviews {
+            lensStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        lensButtons.removeAll()
+
+        let available = captureEngine.collectCapabilities().availableLenses.map(\.lens)
+        let choices = available.isEmpty ? [.wide, .front] : available
+
+        for lens in choices {
+            let btn = UIButton(type: .system)
+            configurePillButton(btn, title: shortLensLabel(lens), active: false)
+            btn.tag = LensChoice.allCases.firstIndex(of: lens) ?? 0
+            btn.addTarget(self, action: #selector(didTapLensButton(_:)), for: .touchUpInside)
+            lensStack.addArrangedSubview(btn)
+            lensButtons[lens] = btn
+        }
+    }
+
+    private func configurePillButton(_ button: UIButton, title: String, active: Bool) {
+        var config = UIButton.Configuration.filled()
+        config.title = title
+        config.baseForegroundColor = active ? .black : .white
+        config.baseBackgroundColor = active ? .systemTeal : UIColor(white: 0.18, alpha: 0.95)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
+        config.cornerStyle = .medium
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var outgoing = incoming
+            outgoing.font = UIFont.monospacedSystemFont(ofSize: 12, weight: .semibold)
+            return outgoing
+        }
+        button.configuration = config
+        button.layer.borderWidth = 1
+        button.layer.borderColor = (active ? UIColor.systemTeal : UIColor(white: 0.35, alpha: 1.0)).cgColor
+        button.layer.cornerRadius = 8
+    }
+
+    private func shortLensLabel(_ lens: LensChoice) -> String {
+        switch lens {
+        case .ultraWide: return "0.5x"
+        case .wide:      return "1x"
+        case .telephoto: return "Tele"
+        case .front:     return "Front"
+        }
+    }
+
     private func setupGestures() {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTapInBlackout))
         singleTap.numberOfTapsRequired = 1
@@ -191,6 +275,36 @@ public final class MinimalViewController: UIViewController {
         view.addGestureRecognizer(doubleTap)
     }
 
+    // MARK: - Local Quick Controls (Always Overridable by PC Commands)
+
+    @objc private func didTapLensButton(_ sender: UIButton) {
+        guard sender.tag >= 0, sender.tag < LensChoice.allCases.count else { return }
+        let selected = LensChoice.allCases[sender.tag]
+        captureEngine.applyVideoConfig(VideoConfigPayload(lens: selected)) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshHUD() }
+        }
+    }
+
+    @objc private func didTapResolutionToggle() {
+        let current = captureEngine.currentConfigSnapshot()
+        let nextPayload: VideoConfigPayload
+        if current.width >= 3840 {
+            nextPayload = VideoConfigPayload(width: 1920, height: 1080, fps: 60, bitrateMbps: 35.0)
+        } else {
+            nextPayload = VideoConfigPayload(width: 3840, height: 2160, fps: 60, bitrateMbps: 75.0)
+        }
+        captureEngine.applyVideoConfig(nextPayload) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshHUD() }
+        }
+    }
+
+    @objc private func didTapTorchToggle() {
+        let readout = captureEngine.snapshotSensorReadout()
+        captureEngine.applyTorch(TorchPayload(enabled: !readout.torchActive, level: 0.5)) { [weak self] _ in
+            DispatchQueue.main.async { self?.refreshHUD() }
+        }
+    }
+
     // MARK: - OLED Blackout Battery-Saver Mode
 
     @objc private func didTapBlackoutButton() {
@@ -199,7 +313,7 @@ public final class MinimalViewController: UIViewController {
 
     @objc private func handleSingleTapInBlackout() {
         guard isBlackoutActive else { return }
-        wakeHintLabel.alpha = 0.8
+        wakeHintLabel.alpha = 0.85
         UIView.animate(withDuration: 1.6, delay: 0.4, options: [.allowUserInteraction]) {
             self.wakeHintLabel.alpha = 0.0
         }
@@ -222,6 +336,7 @@ public final class MinimalViewController: UIViewController {
                 self.previewLayer?.session = nil
                 self.previewLayer?.isHidden = true
                 self.hudContainer.isHidden = true
+                self.bottomBar.isHidden = true
                 self.wakeHintLabel.alpha = 0.0
 
                 if self.savedScreenBrightness == nil {
@@ -233,6 +348,7 @@ public final class MinimalViewController: UIViewController {
                 self.previewLayer?.session = self.captureEngine.captureSession
                 self.previewLayer?.isHidden = false
                 self.hudContainer.isHidden = false
+                self.bottomBar.isHidden = false
                 self.updatePreviewOrientation()
                 self.refreshHUD()
             }
@@ -377,6 +493,14 @@ public final class MinimalViewController: UIViewController {
         case .critical: thermalBatteryLabel.textColor = .systemRed
         @unknown default: thermalBatteryLabel.textColor = .white
         }
+
+        // Sync bottom quick-control pills with live sensor state
+        for (lens, btn) in lensButtons {
+            configurePillButton(btn, title: shortLensLabel(lens), active: lens == telemetry.activeLens)
+        }
+        let resTitle = telemetry.width >= 3840 ? "4K\(telemetry.fps)" : "\(telemetry.height)p\(telemetry.fps)"
+        configurePillButton(resolutionButton, title: resTitle, active: telemetry.width >= 3840)
+        configurePillButton(torchButton, title: telemetry.torchActive ? "Torch ON" : "Torch", active: telemetry.torchActive)
     }
 
     private func thermalStateString(_ state: ProcessInfo.ThermalState) -> String {
