@@ -1,0 +1,61 @@
+name: Build Unsigned iOS IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+
+      - name: Build WireCamSender.app (Release, unsigned)
+        run: |
+          xcodebuild \
+            -project WireCamSender.xcodeproj \
+            -scheme WireCamSender \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package WireCamSender.ipa
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/WireCamSender.app dist/Payload/
+          cd dist
+          zip -qry ../WireCamSender.ipa Payload
+          ls -lh ../WireCamSender.ipa
+
+      - name: Upload WireCamSender.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WireCamSender-iOS-IPA
+          path: WireCamSender.ipa
+          if-no-files-found: error
+
+      - name: Publish WireCamSender.ipa to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest WireCamSender.ipa --clobber
+          else
+            gh release create latest WireCamSender.ipa \
+              --title "WireCamSender iOS IPA (Latest)" \
+              --notes "Unsigned Release build of WireCamSender for iOS 16+. Install on iPhone from Windows using Sideloadly or AltStore with your Apple ID."
+          fi
