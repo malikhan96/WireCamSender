@@ -573,6 +573,70 @@ public final class CameraCaptureEngine: NSObject {
         }
     }
 
+    /// Sets focus & exposure point of interest from a normalized capture-device point `(0...1, 0...1)`.
+    public func setFocusAndExposurePoint(_ devicePoint: CGPoint, lock: Bool, completion: ((Bool) -> Void)? = nil) {
+        sessionQueue.async { [weak self] in
+            guard let self, let device = self.activeVideoDevice else {
+                completion?(false)
+                return
+            }
+            do {
+                try device.lockForConfiguration()
+                defer { device.unlockForConfiguration() }
+
+                if device.isFocusPointOfInterestSupported {
+                    device.focusPointOfInterest = devicePoint
+                    if lock, device.isFocusModeSupported(.autoFocus) {
+                        device.focusMode = .autoFocus
+                    } else if device.isFocusModeSupported(.continuousAutoFocus) {
+                        device.focusMode = .continuousAutoFocus
+                    }
+                }
+                if device.isExposurePointOfInterestSupported {
+                    device.exposurePointOfInterest = devicePoint
+                    if lock, device.isExposureModeSupported(.autoExpose) {
+                        device.exposureMode = .autoExpose
+                    } else if device.isExposureModeSupported(.continuousAutoExposure) {
+                        device.exposureMode = .continuousAutoExposure
+                    }
+                }
+
+                os_unfair_lock_lock(&self.stateLock)
+                self.focusMode = lock ? .locked : .auto
+                self.exposureMode = lock ? .locked : .auto
+                os_unfair_lock_unlock(&self.stateLock)
+
+                if lock {
+                    // Lock AE/AF once autofocus settles (~350ms) so the locked reticle holds cleanly.
+                    self.sessionQueue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                        guard let self, let dev = self.activeVideoDevice else { return }
+                        do {
+                            try dev.lockForConfiguration()
+                            defer { dev.unlockForConfiguration() }
+                            if dev.isFocusModeSupported(.locked) { dev.focusMode = .locked }
+                            if dev.isExposureModeSupported(.locked) { dev.exposureMode = .locked }
+                        } catch {}
+                    }
+                }
+                completion?(true)
+            } catch {
+                completion?(false)
+            }
+        }
+    }
+
+    public func activeSensorRanges() -> (minISO: Float, maxISO: Float, minShutterSec: Double, maxShutterSec: Double) {
+        guard let fmt = activeVideoDevice?.activeFormat else {
+            return (50, 1600, 1.0 / 2000.0, 1.0 / 15.0)
+        }
+        return (
+            fmt.minISO,
+            fmt.maxISO,
+            max(1.0 / 8000.0, CMTimeGetSeconds(fmt.minExposureDuration)),
+            min(1.0 / 4.0, CMTimeGetSeconds(fmt.maxExposureDuration))
+        )
+    }
+
     // MARK: - Telemetry & Capability Queries
 
     public func collectCapabilities() -> DeviceCapabilities {
