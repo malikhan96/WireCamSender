@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>WireCamSender — iPhone Download</title>
+  <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/malikhan96/WireCamSender/main/icon.png" />
+  <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/malikhan96/WireCamSender/main/icon.png" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080a0c;
+      --card: #12161b;
+      --border: #232a33;
+      --text: #f3f6fa;
+      --muted: #96a2b0;
+      --accent: #14b8a6;
+      --accent-hover: #2dd4bf;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #102026 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 28px 16px 48px;
+      line-height: 1.5;
+    }
+    .container { width: 100%; max-width: 520px; }
+    .hero {
+      text-align: center;
+      padding: 24px 20px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      margin-bottom: 16px;
+    }
+    .app-icon {
+      width: 92px;
+      height: 92px;
+      border-radius: 22px;
+      border: 1px solid #2c3540;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      margin-bottom: 14px;
+    }
+    h1 { font-size: 1.5rem; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+    .pill {
+      display: inline-block;
+      margin-top: 10px;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      border-radius: 999px;
+      background: rgba(20, 184, 166, 0.14);
+      color: var(--accent-hover);
+      border: 1px solid rgba(20, 184, 166, 0.35);
+    }
+    .btn {
+      display: block;
+      width: 100%;
+      text-align: center;
+      text-decoration: none;
+      font-weight: 650;
+      font-size: 0.98rem;
+      padding: 14px 18px;
+      border-radius: 13px;
+      margin-top: 10px;
+      transition: transform 0.12s ease, background 0.15s ease;
+    }
+    .btn:active { transform: scale(0.985); }
+    .btn-primary {
+      background: var(--accent);
+      color: #031715;
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      background: #1b222b;
+      color: var(--text);
+      border: 1px solid #2d3744;
+    }
+    .btn-secondary:hover { background: #232c37; }
+    .btn-ota {
+      background: linear-gradient(135deg, #0ea5e9, #14b8a6);
+      color: #031418;
+      display: none;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 18px;
+      margin-bottom: 14px;
+    }
+    .card h2 {
+      font-size: 1rem;
+      margin-bottom: 8px;
+      color: #e6eef7;
+    }
+    .card p, .card li {
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .card ol { padding-left: 18px; margin-top: 6px; }
+    .card li { margin-bottom: 6px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+      background: #0b0e12;
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: #cbd5e1;
+      word-break: break-all;
+    }
+    .notice {
+      font-size: 0.82rem;
+      color: #fbbf24;
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.28);
+      border-radius: 12px;
+      padding: 11px 13px;
+      margin-top: 12px;
+      text-align: left;
+    }
+    .footer {
+      text-align: center;
+      font-size: 0.8rem;
+      color: #6b7685;
+      margin-top: 18px;
+    }
+    .footer a { color: #8fa3b8; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <section class="hero">
+      <img class="app-icon" src="https://raw.githubusercontent.com/malikhan96/WireCamSender/main/icon.png" alt="WireCamSender App Icon" />
+      <h1>WireCamSender</h1>
+      <p class="sub">Ultra-Low-Latency Wired USB Camera &amp; 48 kHz PCM Bridge</p>
+      <span class="pill">v1.0.1 · iOS 16+ · ARM64</span>
+
+      <a id="ota-btn" class="btn btn-ota" href="itms-services://?action=download-manifest&url=https://malikhan96.github.io/WireCamSender/manifest.plist">
+        Install Directly on iPhone (Signed OTA)
+      </a>
+
+      <a class="btn btn-primary" href="https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa">
+        Download WireCamSender.ipa
+      </a>
+
+      <a class="btn btn-secondary" href="sidestore://source?url=https://github.com/malikhan96/WireCamSender/releases/download/latest/altstore-source.json">
+        Add to SideStore (iPhone)
+      </a>
+
+      <a class="btn btn-secondary" href="altstore://source?url=https://github.com/malikhan96/WireCamSender/releases/download/latest/altstore-source.json">
+        Add to AltStore (iPhone)
+      </a>
+
+      <div id="unsigned-note" class="notice">
+        <strong>Apple Signing Notice:</strong> The default release IPA is unsigned. On iPhone, install it using <strong>SideStore / AltStore</strong>, an on-device signer with your own UDID cert (Feather/KSign), or <strong>Sidelight</strong> on Windows (no iTunes needed). To unlock the 1-tap Safari OTA button above, add your Apple <code>.p12</code> + <code>.mobileprovision</code> to GitHub Secrets and run <em>Build Signed Safari OTA IPA</em>.
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Option A — Windows Without iTunes (Free Apple ID)</h2>
+      <ol>
+        <li>Download <a href="https://github.com/second-light/Sidelight/releases" style="color:#2dd4bf;">Sidelight for Windows</a> (free, open-source, no iTunes or Sideloadly needed).</li>
+        <li>Click <strong>Set up</strong> in Sidelight to install Apple's ~40 MB device driver automatically.</li>
+        <li>Plug in your iPhone via a data-capable USB cable, tap <strong>Trust</strong>, and drop <code>WireCamSender.ipa</code> into Sidelight.</li>
+        <li>On iPhone: enable <strong>Settings → General → VPN &amp; Device Management → Trust</strong> and <strong>Settings → Privacy &amp; Security → Developer Mode</strong>.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>Option B — 1-Tap Safari Install (No PC, Needs Your Apple Cert)</h2>
+      <ol>
+        <li>In your GitHub repo (<strong>Settings → Secrets and variables → Actions</strong>), add <code>APPLE_CERT_P12_BASE64</code>, <code>APPLE_CERT_PASSWORD</code>, and <code>APPLE_PROVISIONING_PROFILE_BASE64</code> (Ad-Hoc / Development profile containing your iPhone UDID).</li>
+        <li>Open <strong>Actions → Build Signed Safari OTA IPA → Run workflow</strong>.</li>
+        <li>Reload this page in Safari on your iPhone and tap the blue-teal <strong>Install Directly on iPhone (Signed OTA)</strong> button.</li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>USB Streaming Quick Pair (Windows PC)</h2>
+      <p>Once installed, open <strong>WireCamSender</strong> on your iPhone (listens on <code>127.0.0.1:23456</code>) and forward over USB with:</p>
+      <p style="margin-top:8px;"><code>iproxy 23456:23456</code></p>
+    </section>
+
+    <footer class="footer">
+      <a href="https://github.com/malikhan96/WireCamSender">github.com/malikhan96/WireCamSender</a> ·
+      <a href="https://github.com/malikhan96/WireCamSender/blob/main/PROTOCOL.md">Binary Protocol Spec</a>
+    </footer>
+  </main>
+
+  <script>
+    // Automatically reveal the 1-tap Safari OTA button once a signed manifest.plist is published.
+    fetch("manifest.plist", { method: "HEAD" })
+      .then((res) => {
+        if (res.ok) {
+          document.getElementById("ota-btn").style.display = "block";
+          document.getElementById("unsigned-note").style.display = "none";
+        }
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>
