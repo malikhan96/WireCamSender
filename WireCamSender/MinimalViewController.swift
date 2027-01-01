@@ -4,13 +4,22 @@ import AVFoundation
 // MARK: - Liquid Glass Visual Container (iOS 26/27 Aesthetic, iOS 16+ Compatible)
 
 private final class GlassPillView: UIVisualEffectView {
-    init(cornerRadius: CGFloat) {
-        super.init(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        clipsToBounds = true
-        layer.cornerRadius = cornerRadius
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.65
-        layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+    init(cornerRadius: CGFloat, interactive: Bool = false) {
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = interactive
+            super.init(effect: glass)
+            layer.cornerRadius = cornerRadius
+            layer.cornerCurve = .continuous
+            clipsToBounds = true
+        } else {
+            super.init(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+            clipsToBounds = true
+            layer.cornerRadius = cornerRadius
+            layer.cornerCurve = .continuous
+            layer.borderWidth = 0.65
+            layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        }
         translatesAutoresizingMaskIntoConstraints = false
     }
 
@@ -101,31 +110,31 @@ public final class MinimalViewController: UIViewController {
 
     // Top Liquid Glass Bar
     private let topBarStack = UIStackView()
-    private let statusPill = GlassPillView(cornerRadius: 19)
+    private let statusPill = GlassPillView(cornerRadius: 19, interactive: true)
     private let statusDot = UIView()
     private let statusTitleLabel = UILabel()
     private let statusSubLabel = UILabel()
     private let statusChevron = UIImageView()
 
-    private let formatPill = GlassPillView(cornerRadius: 19)
+    private let formatPill = GlassPillView(cornerRadius: 19, interactive: true)
     private let formatMenuButton = UIButton(type: .system)
 
-    private let healthPill = GlassPillView(cornerRadius: 19)
+    private let healthPill = GlassPillView(cornerRadius: 19, interactive: false)
     private let thermalIcon = UIImageView()
     private let batteryIcon = UIImageView()
     private let batteryLabel = UILabel()
 
     // AE/AF Lock Pill
-    private let lockBadge = GlassPillView(cornerRadius: 13)
+    private let lockBadge = GlassPillView(cornerRadius: 13, interactive: true)
     private let lockBadgeButton = UIButton(type: .system)
 
     // Expandable Telemetry Glass Card
-    private let telemetryCard = GlassPillView(cornerRadius: 18)
+    private let telemetryCard = GlassPillView(cornerRadius: 18, interactive: false)
     private let telemetryTextLabel = UILabel()
     private var isTelemetryExpanded: Bool = false
 
     // Expandable Pro Manual Controls Drawer
-    private let proDrawer = GlassPillView(cornerRadius: 22)
+    private let proDrawer = GlassPillView(cornerRadius: 22, interactive: false)
     private let proSegmentedControl = UISegmentedControl(items: ["Exposure", "Focus", "WB"])
     private let proModeButton = UIButton(type: .system)
     private let proPrimaryLabel = UILabel()
@@ -138,15 +147,15 @@ public final class MinimalViewController: UIViewController {
 
     // Optical Lens Wheel & Flip Button
     private let lensRowStack = UIStackView()
-    private let lensPill = GlassPillView(cornerRadius: 22)
+    private let lensPill = GlassPillView(cornerRadius: 22, interactive: true)
     private let lensStack = UIStackView()
     private var backLensButtons: [LensChoice: UIButton] = [:]
-    private let flipPill = GlassPillView(cornerRadius: 22)
+    private let flipPill = GlassPillView(cornerRadius: 22, interactive: true)
     private let flipButton = UIButton(type: .system)
     private var lastBackLens: LensChoice = .wide
 
     // Bottom Liquid Glass Pro Dock
-    private let bottomDock = GlassPillView(cornerRadius: 31)
+    private let bottomDock = GlassPillView(cornerRadius: 31, interactive: true)
     private let torchButton = UIButton(type: .system)
     private let micButton = UIButton(type: .system)
     private let blackoutButton = UIButton(type: .system)
@@ -198,6 +207,7 @@ public final class MinimalViewController: UIViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
         view.backgroundColor = .black
 
         UIApplication.shared.isIdleTimerDisabled = true

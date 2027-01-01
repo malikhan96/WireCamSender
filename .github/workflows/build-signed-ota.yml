@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-signed-ota:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
