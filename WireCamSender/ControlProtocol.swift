@@ -71,6 +71,12 @@ public struct VideoConfigPayload: Codable, Sendable {
     public var zoomFactor: Double?
     /// When true, locks shutter speed to the 180-degree cinema shutter rule (`1 / (2 * fps)`).
     public var shutterAngle180: Bool?
+    /// When true, enables real-time iPhone Cinematic Mode background bokeh blur (Neural Engine + Metal).
+    public var cinematicBlur: Bool?
+    /// Simulated lens aperture f-stop in [1.4 (strong bokeh) ... 16.0 (subtle blur)].
+    public var apertureFStop: Double?
+    /// When true (with cinematicBlur), subtly dims the blurred background for iPhone Studio Light subject pop.
+    public var studioLight: Bool?
 
     public init(
         lens: LensChoice? = nil,
@@ -83,7 +89,10 @@ public struct VideoConfigPayload: Codable, Sendable {
         stabilization: StabilizationChoice? = nil,
         colorProfile: ColorProfileChoice? = nil,
         zoomFactor: Double? = nil,
-        shutterAngle180: Bool? = nil
+        shutterAngle180: Bool? = nil,
+        cinematicBlur: Bool? = nil,
+        apertureFStop: Double? = nil,
+        studioLight: Bool? = nil
     ) {
         self.lens = lens
         self.width = width
@@ -96,6 +105,9 @@ public struct VideoConfigPayload: Codable, Sendable {
         self.colorProfile = colorProfile
         self.zoomFactor = zoomFactor
         self.shutterAngle180 = shutterAngle180
+        self.cinematicBlur = cinematicBlur
+        self.apertureFStop = apertureFStop
+        self.studioLight = studioLight
     }
 }
 
@@ -214,6 +226,9 @@ public struct DeviceTelemetry: Codable, Sendable {
     public var stabilization: StabilizationChoice
     public var zoomFactor: Double
     public var shutterAngle180: Bool
+    public var cinematicBlur: Bool
+    public var apertureFStop: Double
+    public var studioLight: Bool
     public var bitrateMbps: Double
     public var gopFrames: Int
     public var audioEnabled: Bool

@@ -1,15 +1,19 @@
-# WireCamSender (v1.3.0 — iOS 16–27 Pro Cinema Camera & USB Sensor Bridge)
+# WireCamSender (v1.4.0 — iOS 16–27 Cinematic Blur, Pro Camera & USB Sensor Bridge)
 
-**WireCamSender** turns an iPhone into a **Pro Cinema Camera + ultra-low-latency wired USB camera & 48 kHz PCM microphone sensor** for Windows PCs (`usbmuxd`), built with native **iOS 26/27 Liquid Glass (`UIGlassEffect`)** UI.
+**WireCamSender** turns an iPhone into a **Pro Cinema Camera + ultra-low-latency wired USB camera & 48 kHz PCM microphone sensor** for Windows PCs (`usbmuxd`), built with native **iOS 26/27 Liquid Glass (`UIGlassEffect`)** UI and real-time Neural Engine **Cinematic Background Bokeh Blur**.
 
 - **Live iPhone Download Hub**: https://malikhan96.github.io/WireCamSender/
-- **Direct `.ipa` Download (`v1.3.0`)**: https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa
+- **Direct `.ipa` Download (`v1.4.0`)**: https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa
 - **AltStore / SideStore Source**: https://github.com/malikhan96/WireCamSender/releases/download/latest/altstore-source.json
 
 ---
 
-## Key Features (`v1.3.0`)
+## Key Features (`v1.4.0`)
 
+- **Real-Time iPhone Cinematic Background Blur (`ƒ/1.4` – `ƒ/16.0`)**:
+  - Powered by Apple's Neural Engine (`VNGeneratePersonSegmentationRequest`) + Metal-backed `CIContext` (`CinematicBokehProcessor.swift`) with zero overhead when disabled.
+  - Works across **Back & Front lenses** on live viewfinder (`AVSampleBufferDisplayLayer`), recorded video (`AVAssetWriter`), wired USB stream (`VTCompressionSession`), and snapped Portrait photos (`.accurate` segmentation quality).
+  - **1-Tap `ƒ` Bottom Dock Toggle** (displays active aperture e.g. `ƒ2.0`) + **Pro Drawer `Blur ƒ` Tab** with smooth **`ƒ/1.4`–`ƒ/16.0`** aperture slider and **Studio Light** subject-pop background dim (`-0.40 EV`).
 - **Wired USB Streaming (`127.0.0.1:23456` via `usbmuxd`)**:
   - Zero-B-frame `VTCompressionSession` H.264 / HEVC (8-bit & 10-bit `Main10`) or raw NV12 / BGRA frames tagged with monotonic `CMTime` PTS timestamps + uncompressed 48 kHz 16-bit LE PCM audio.
   - Non-blocking drop-on-backpressure with instant IDR keyframe recovery and automatic reconnect after cable unplugs, phone calls, or background transitions.
@@ -21,8 +25,8 @@
   - **Stabilization & Guides**: `Off (0-Delay)`, `Standard`, `Cinematic`, `Cinematic Extended`, `Action Enhanced`; preview-only **2.39:1 Cinema Scope**, **9:16 Vertical**, **Rule-of-Thirds Grid**, and **CoreMotion Horizon Level**.
 - **Pro Camera Record & Click Picture**:
   - **Cinema Record Button**: Morphs red circle ↔ stop square with live `00:00` REC timer, hardware HEVC/10-bit Log + 48 kHz AAC recording saved straight to **Photos** (zero background recording when only streaming over USB).
-  - **Click Picture Shutter**: Dedicated photo shutter button with HEIF & **Apple ProRAW (DNG)** toggle, Photo Flash (`Off / Auto / On`), **3s / 10s Self-Timer**, and last-shot thumbnail preview.
-  - **Live 48 kHz Audio VU Meter** & **Zero-Overhead OLED Blackout Mode** (detaches preview & glass rendering completely to minimize heat and battery drain; double-tap to wake).
+  - **Click Picture Shutter**: Dedicated photo shutter button with HEIF, Portrait Bokeh, & **Apple ProRAW (DNG)** (`•••` menu), Photo Flash (`Off / Auto / On`), **3s / 10s Self-Timer**, and last-shot thumbnail preview.
+  - **Live 48 kHz Audio VU Meter** & **Zero-Overhead OLED Blackout Mode** (detaches preview, blur layer & glass rendering completely to minimize heat and battery drain; double-tap to wake).
 
 ---
 
@@ -47,8 +51,9 @@ WireCamSender/
     ├── PacketFramer.swift          # 32-byte header, Annex-B NALU framing, raw NV12/BGRA packer
     ├── ControlProtocol.swift       # Codable PC->iPhone commands & iPhone->PC telemetry
     ├── USBTransportServer.swift    # 127.0.0.1:23456 NWListener (TCP_NODELAY, drop-on-backpressure)
+    ├── CinematicBokehProcessor.swift # Neural Engine Vision segmentation + Metal bokeh & Studio Light
     ├── CameraCaptureEngine.swift   # AVFoundation Pro Cinema + VideoToolbox + ProRAW + AVAssetWriter + PCM
-    └── MinimalViewController.swift # Native iOS 26/27 Liquid Glass Pro Camera UI & OLED Blackout
+    └── MinimalViewController.swift # Native iOS 26/27 Liquid Glass Pro Camera UI, Blur Preview & OLED Blackout
 ```
 
 ---

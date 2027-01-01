@@ -19,6 +19,9 @@ public struct ActiveCaptureConfig: Sendable {
     public var stabilization: StabilizationChoice = .off
     public var zoomFactor: Double = 1.0
     public var shutterAngle180: Bool = false
+    public var cinematicBlur: Bool = false
+    public var apertureFStop: Double = 2.0
+    public var studioLight: Bool = false
     public var bitrateMbps: Double = 35.0
     public var gopFrames: Int = 30
     public var audioEnabled: Bool = true
@@ -266,8 +269,11 @@ public final class CameraCaptureEngine: NSObject {
 
     public weak var delegate: CameraCaptureEngineDelegate?
     public let captureSession = AVCaptureSession()
+    /// Invoked on `videoOutputQueue` with blurred `CMSampleBuffer` frames whenever Cinematic Blur is active.
+    public var onProcessedVideoSampleBuffer: ((CMSampleBuffer) -> Void)?
 
     private let transport: USBTransportServer
+    private let bokehProcessor = CinematicBokehProcessor()
     private let sessionQueue = DispatchQueue(label: "com.wirecam.capture.session", qos: .userInitiated)
     private let videoOutputQueue = DispatchQueue(label: "com.wirecam.capture.video", qos: .userInteractive)
     private let audioOutputQueue = DispatchQueue(label: "com.wirecam.capture.audio", qos: .userInteractive)
@@ -290,6 +296,7 @@ public final class CameraCaptureEngine: NSObject {
     private var _isRecording: Bool = false
     private var _recordingStartTime: CFAbsoluteTime = 0
     private var _audioLevelNormalized: Float = 0.0
+    private var _visionOrientation: CGImagePropertyOrientation = .right
 
     // Smooth optical rack-focus timer (runs on sessionQueue)
     private var rackFocusTimer: DispatchSourceTimer?
@@ -428,13 +435,16 @@ public final class CameraCaptureEngine: NSObject {
             if let color = payload.colorProfile { updated.colorProfile = color }
             if let zoom = payload.zoomFactor { updated.zoomFactor = max(1.0, min(10.0, zoom)) }
             if let angle180 = payload.shutterAngle180 { updated.shutterAngle180 = angle180 }
+            if let blur = payload.cinematicBlur { updated.cinematicBlur = blur }
+            if let fStop = payload.apertureFStop { updated.apertureFStop = max(1.4, min(16.0, fStop)) }
+            if let studio = payload.studioLight { updated.studioLight = studio }
 
             // 10-bit Apple Log and HLG HDR require HEVC Main10 (auto-promote from 8-bit H.264).
             if (updated.colorProfile == .appleLog || updated.colorProfile == .hlgHDR) && updated.encoding == .h264 {
                 updated.encoding = .hevc
             }
 
-            // Fast path: if ONLY zoomFactor or shutterAngle180 changed, apply smoothly without restarting session!
+            // Fast path: if ONLY zoom, 180° shutter, or Cinematic Blur/aperture/Studio Light changed, apply live with zero restart!
             let needsSessionReconfig =
                 updated.lens != previous.lens ||
                 updated.width != previous.width ||
@@ -472,6 +482,20 @@ public final class CameraCaptureEngine: NSObject {
                 completion(.failure(error))
             }
         }
+    }
+
+    public func updateDeviceInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
+        let visionOri: CGImagePropertyOrientation
+        switch orientation {
+        case .portrait:           visionOri = .right
+        case .portraitUpsideDown: visionOri = .left
+        case .landscapeLeft:      visionOri = .down
+        case .landscapeRight:     visionOri = .up
+        default:                  visionOri = .right
+        }
+        os_unfair_lock_lock(&stateLock)
+        _visionOrientation = visionOri
+        os_unfair_lock_unlock(&stateLock)
     }
 
     public func setZoomFactor(_ factor: Double, smooth: Bool = true, completion: ((Bool) -> Void)? = nil) {
@@ -902,12 +926,20 @@ public final class CameraCaptureEngine: NSObject {
             }
             settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
 
-            let processor = PhotoCaptureProcessor(isProRAW: isProRAWCapture) { [weak self] proc, result in
+            let activeCfg = self.currentConfigSnapshot()
+            let processor = PhotoCaptureProcessor(
+                isProRAW: isProRAWCapture,
+                cinematicBlur: activeCfg.cinematicBlur && !isProRAWCapture,
+                apertureFStop: activeCfg.apertureFStop,
+                studioLight: activeCfg.studioLight,
+                bokehProcessor: self.bokehProcessor
+            ) { [weak self] proc, result in
                 if let self {
                     self.sessionQueue.async {
                         self.inFlightPhotoProcessors.removeValue(forKey: ObjectIdentifier(proc))
                     }
-                    self.delegate?.captureEngine(self, didEmitEvent: "photoCaptured", detail: isProRAWCapture ? "ProRAW" : "HEIF")
+                    let detail = isProRAWCapture ? "ProRAW" : (activeCfg.cinematicBlur ? "PortraitBokeh" : "HEIF")
+                    self.delegate?.captureEngine(self, didEmitEvent: "photoCaptured", detail: detail)
                 }
                 completion(result)
             }
@@ -1967,21 +1999,44 @@ extension CameraCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVC
         from connection: AVCaptureConnection
     ) {
         if output === videoOutput {
+            os_unfair_lock_lock(&stateLock)
+            let blurEnabled = config.cinematicBlur
+            let fStop = config.apertureFStop
+            let studioLight = config.studioLight
+            let fps = config.fps
+            let visionOri = _visionOrientation
+            os_unfair_lock_unlock(&stateLock)
+
+            let effectiveBuffer: CMSampleBuffer
+            if blurEnabled,
+               let blurred = bokehProcessor.processVideoSampleBuffer(
+                sampleBuffer,
+                fStop: fStop,
+                studioLight: studioLight,
+                highFrameRate: fps >= 48,
+                visionOrientation: visionOri
+               ) {
+                effectiveBuffer = blurred
+                onProcessedVideoSampleBuffer?(blurred)
+            } else {
+                effectiveBuffer = sampleBuffer
+            }
+
             // 1. Feed local hardware video recorder if user tapped Record.
             if isRecording {
-                appendVideoSampleToWriter(sampleBuffer)
+                appendVideoSampleToWriter(effectiveBuffer)
             }
 
             // 2. Feed USB low-latency stream if PC is connected.
             guard transport.isClientConnected else { return }
 
             if let encoder = self.encoder {
-                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                let duration = CMSampleBufferGetDuration(sampleBuffer)
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(effectiveBuffer) else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(effectiveBuffer)
+                let duration = CMSampleBufferGetDuration(effectiveBuffer)
                 encoder.encode(pixelBuffer: pixelBuffer, pts: pts, duration: duration)
             } else {
-                handleRawVideoSample(sampleBuffer)
+                handleRawVideoSample(effectiveBuffer)
             }
         } else if output === audioOutput {
             handleAudioSample(sampleBuffer)
@@ -1998,17 +2053,32 @@ extension CameraCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVC
     }
 }
 
-// MARK: - PhotoCaptureProcessor (Saves HEIF / JPEG / Apple ProRAW DNG to Photos)
+// MARK: - PhotoCaptureProcessor (Saves HEIF / Portrait Bokeh / Apple ProRAW DNG to Photos)
 
 private final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
     private let isProRAW: Bool
+    private let cinematicBlur: Bool
+    private let apertureFStop: Double
+    private let studioLight: Bool
+    private let bokehProcessor: CinematicBokehProcessor
     private let completion: (PhotoCaptureProcessor, Result<UIImage?, Error>) -> Void
     private var rawPhotoData: Data?
     private var processedPhotoData: Data?
     private var thumbnail: UIImage?
 
-    init(isProRAW: Bool, completion: @escaping (PhotoCaptureProcessor, Result<UIImage?, Error>) -> Void) {
+    init(
+        isProRAW: Bool,
+        cinematicBlur: Bool,
+        apertureFStop: Double,
+        studioLight: Bool,
+        bokehProcessor: CinematicBokehProcessor,
+        completion: @escaping (PhotoCaptureProcessor, Result<UIImage?, Error>) -> Void
+    ) {
         self.isProRAW = isProRAW
+        self.cinematicBlur = cinematicBlur
+        self.apertureFStop = apertureFStop
+        self.studioLight = studioLight
+        self.bokehProcessor = bokehProcessor
         self.completion = completion
     }
 
@@ -2030,6 +2100,16 @@ private final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelega
         if let error {
             completion(self, .failure(error))
             return
+        }
+
+        // If Cinematic Portrait Blur is ON (and not ProRAW), render accurate Portrait bokeh onto the photo.
+        if cinematicBlur, !isProRAW,
+           let baseData = processedPhotoData,
+           let srcImage = UIImage(data: baseData),
+           let blurredImage = bokehProcessor.applyPortraitBokeh(to: srcImage, fStop: apertureFStop, studioLight: studioLight),
+           let jpegData = blurredImage.jpegData(compressionQuality: 0.94) {
+            processedPhotoData = jpegData
+            thumbnail = blurredImage
         }
 
         let primaryData = rawPhotoData ?? processedPhotoData

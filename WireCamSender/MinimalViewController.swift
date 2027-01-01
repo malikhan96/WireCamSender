@@ -278,9 +278,10 @@ private final class CinemaRecordButton: UIControl {
 public final class MinimalViewController: UIViewController {
 
     private enum ProTab: Int {
-        case exposure = 0
-        case focus = 1
-        case whiteBalance = 2
+        case blur = 0
+        case exposure = 1
+        case focus = 2
+        case whiteBalance = 3
     }
 
     private enum AspectGuideMode: String {
@@ -292,8 +293,9 @@ public final class MinimalViewController: UIViewController {
     private let transport: USBTransportServer
     private let captureEngine: CameraCaptureEngine
 
-    // Viewfinder, Grid, Scope Guides, Shutter Flash & Horizon Level
+    // Viewfinder, Live Cinematic Blur Layer, Grid, Scope Guides, Shutter Flash & Horizon Level
     private var previewLayer: AVCaptureVideoPreviewLayer?
+    private let blurredPreviewLayer = AVSampleBufferDisplayLayer()
     private let gridLayer = CAShapeLayer()
     private let scopeMaskLayer = CAShapeLayer()
     private let scopeBorderLayer = CAShapeLayer()
@@ -353,7 +355,7 @@ public final class MinimalViewController: UIViewController {
 
     // Expandable Pro Cinema Controls Drawer
     private let proDrawer = GlassPillView(cornerRadius: 22, interactive: false)
-    private let proSegmentedControl = UISegmentedControl(items: ["Exposure", "Focus A/B", "WB"])
+    private let proSegmentedControl = UISegmentedControl(items: ["Blur ƒ", "Exp", "Focus", "WB"])
     private let proModeButton = UIButton(type: .system)
     private let shutter180Button = UIButton(type: .system)
     private let proPrimaryLabel = UILabel()
@@ -369,7 +371,7 @@ public final class MinimalViewController: UIViewController {
     private var focusPointB: Float = 0.85
     private var focusNextTargetIsB: Bool = true
     private var isProDrawerOpen: Bool = false
-    private var activeProTab: ProTab = .exposure
+    private var activeProTab: ProTab = .blur
 
     // iPhone 15 Pro Optical Focal-Length Wheel + Flip
     private let lensRowStack = UIStackView()
@@ -397,7 +399,7 @@ public final class MinimalViewController: UIViewController {
     // Bottom Liquid Glass Pro Utility Dock
     private let bottomDock = GlassPillView(cornerRadius: 26, interactive: true)
     private let torchButton = UIButton(type: .system)
-    private let rawButton = UIButton(type: .system)
+    private let blurButton = UIButton(type: .system)
     private let blackoutButton = UIButton(type: .system)
     private let proToggleButton = UIButton(type: .system)
     private let moreMenuButton = UIButton(type: .system)
@@ -472,6 +474,9 @@ public final class MinimalViewController: UIViewController {
 
         transport.delegate = self
         captureEngine.delegate = self
+        captureEngine.onProcessedVideoSampleBuffer = { [weak self] sampleBuffer in
+            self?.enqueueBlurredPreviewSample(sampleBuffer)
+        }
 
         transport.start()
         captureEngine.start { [weak self] result in
@@ -482,6 +487,7 @@ public final class MinimalViewController: UIViewController {
                     self.populateAvailableLensButtons()
                     self.rebuildFormatMenu()
                     self.rebuildMoreMenu()
+                    self.updatePreviewOrientation()
                     self.refreshUI()
                 case .failure(let error):
                     self.statusDot.backgroundColor = .systemRed
@@ -504,7 +510,7 @@ public final class MinimalViewController: UIViewController {
         updateAspectGuidePaths()
     }
 
-    // MARK: - Viewfinder, Guides, Shutter Flash & Countdown
+    // MARK: - Viewfinder, Live Cinematic Blur Layer, Guides, Shutter Flash & Countdown
 
     private func setupPreviewAndGuides() {
         let layer = AVCaptureVideoPreviewLayer(session: captureEngine.captureSession)
@@ -512,6 +518,11 @@ public final class MinimalViewController: UIViewController {
         layer.frame = view.bounds
         view.layer.insertSublayer(layer, at: 0)
         self.previewLayer = layer
+
+        blurredPreviewLayer.videoGravity = .resizeAspect
+        blurredPreviewLayer.backgroundColor = UIColor.black.cgColor
+        blurredPreviewLayer.isHidden = true
+        view.layer.insertSublayer(blurredPreviewLayer, at: 1)
 
         scopeMaskLayer.fillRule = .evenOdd
         scopeMaskLayer.fillColor = UIColor.black.withAlphaComponent(0.55).cgColor
@@ -553,6 +564,87 @@ public final class MinimalViewController: UIViewController {
             countdownLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             countdownLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
+    }
+
+    private func enqueueBlurredPreviewSample(_ sampleBuffer: CMSampleBuffer) {
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            guard !self.isBlackoutActive, self.captureEngine.currentConfigSnapshot().cinematicBlur else {
+                return
+            }
+            if self.blurredPreviewLayer.isHidden {
+                self.blurredPreviewLayer.isHidden = false
+                self.updateBlurredPreviewLayout()
+            }
+            if #available(iOS 17.0, *) {
+                let renderer = self.blurredPreviewLayer.sampleBufferRenderer
+                if renderer.status == .failed {
+                    renderer.flush()
+                }
+                if renderer.isReadyForMoreMediaData {
+                    renderer.enqueue(sampleBuffer)
+                }
+            } else {
+                if self.blurredPreviewLayer.status == .failed {
+                    self.blurredPreviewLayer.flush()
+                }
+                if self.blurredPreviewLayer.isReadyForMoreMediaData {
+                    self.blurredPreviewLayer.enqueue(sampleBuffer)
+                }
+            }
+        }
+    }
+
+    private func flushBlurredPreviewLayer() {
+        if #available(iOS 17.0, *) {
+            blurredPreviewLayer.sampleBufferRenderer.flush()
+        } else {
+            blurredPreviewLayer.flush()
+        }
+    }
+
+    private func updateBlurredPreviewLayout() {
+        let interfaceOrientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        captureEngine.updateDeviceInterfaceOrientation(interfaceOrientation)
+
+        let angle: CGFloat
+        switch interfaceOrientation {
+        case .portrait:           angle = .pi / 2.0
+        case .portraitUpsideDown: angle = -.pi / 2.0
+        case .landscapeLeft:      angle = .pi
+        case .landscapeRight:     angle = 0
+        default:                  angle = .pi / 2.0
+        }
+
+        let isFront = (captureEngine.currentConfigSnapshot().lens == .front)
+        var transform = CGAffineTransform(rotationAngle: angle)
+        if isFront {
+            // Mirror horizontally in screen space after rotating upright so front selfie preview feels natural.
+            transform = transform.concatenating(CGAffineTransform(scaleX: -1.0, y: 1.0))
+        }
+
+        let isPortrait = (interfaceOrientation == .portrait || interfaceOrientation == .portraitUpsideDown)
+        let targetBounds = isPortrait
+            ? CGRect(x: 0, y: 0, width: view.bounds.height, height: view.bounds.width)
+            : view.bounds
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        blurredPreviewLayer.setAffineTransform(transform)
+        blurredPreviewLayer.bounds = targetBounds
+        blurredPreviewLayer.position = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        blurredPreviewLayer.videoGravity = isFillPreview ? .resizeAspectFill : .resizeAspect
+        CATransaction.commit()
     }
 
     private func updateGridPath() {
@@ -870,8 +962,8 @@ public final class MinimalViewController: UIViewController {
         configureDockIconButton(torchButton, symbol: "flashlight.off.fill", tint: .white)
         torchButton.addTarget(self, action: #selector(didTapTorchToggle), for: .touchUpInside)
 
-        configureDockTextButton(rawButton, title: "RAW", active: false)
-        rawButton.addTarget(self, action: #selector(didTapProRAWToggle), for: .touchUpInside)
+        configureDockTextButton(blurButton, title: "ƒ", active: false)
+        blurButton.addTarget(self, action: #selector(didTapCinematicBlurToggle), for: .touchUpInside)
 
         configureDockIconButton(blackoutButton, symbol: "moon.stars.fill", tint: .white)
         blackoutButton.addTarget(self, action: #selector(didTapBlackoutButton), for: .touchUpInside)
@@ -884,7 +976,7 @@ public final class MinimalViewController: UIViewController {
 
         let dockStack = UIStackView(arrangedSubviews: [
             torchButton,
-            rawButton,
+            blurButton,
             blackoutButton,
             proToggleButton,
             moreMenuButton
@@ -1385,7 +1477,15 @@ public final class MinimalViewController: UIViewController {
                 case .success(let image):
                     self.notificationFeedback.notificationOccurred(.success)
                     if let image { self.updateThumbnail(image) }
-                    let tag = (self.preferProRAW && self.captureEngine.isProRAWSupported) ? "ProRAW Photo Saved" : "Photo Saved to Photos"
+                    let cfg = self.captureEngine.currentConfigSnapshot()
+                    let tag: String
+                    if self.preferProRAW && self.captureEngine.isProRAWSupported {
+                        tag = "ProRAW Photo Saved"
+                    } else if cfg.cinematicBlur {
+                        tag = String(format: "Cinematic Portrait Saved · ƒ/%.1f", cfg.apertureFStop)
+                    } else {
+                        tag = "Photo Saved to Photos"
+                    }
                     self.showToast(tag)
                 case .failure(let error):
                     self.notificationFeedback.notificationOccurred(.error)
@@ -1419,6 +1519,34 @@ public final class MinimalViewController: UIViewController {
         }
     }
 
+    @objc private func didTapCinematicBlurToggle() {
+        impactLight.impactOccurred()
+        let cfg = captureEngine.currentConfigSnapshot()
+        let nextEnabled = !cfg.cinematicBlur
+
+        if nextEnabled {
+            updateBlurredPreviewLayout()
+            blurredPreviewLayer.isHidden = false
+        } else {
+            blurredPreviewLayer.isHidden = true
+            flushBlurredPreviewLayer()
+        }
+
+        captureEngine.applyVideoConfig(VideoConfigPayload(cinematicBlur: nextEnabled)) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let updated = self.captureEngine.currentConfigSnapshot()
+                self.showToast(
+                    updated.cinematicBlur
+                        ? String(format: "Cinematic Blur ON · ƒ/%.1f", updated.apertureFStop)
+                        : "Cinematic Blur OFF"
+                )
+                self.syncProDrawerControls()
+                self.refreshUI()
+            }
+        }
+    }
+
     @objc private func didTapProRAWToggle() {
         selectionFeedback.selectionChanged()
         if !captureEngine.isProRAWSupported {
@@ -1428,6 +1556,7 @@ public final class MinimalViewController: UIViewController {
             preferProRAW.toggle()
             showToast(preferProRAW ? "Apple ProRAW ON" : "Apple ProRAW OFF (HEIF)")
         }
+        rebuildMoreMenu()
         refreshUI()
     }
 
@@ -1667,8 +1796,22 @@ public final class MinimalViewController: UIViewController {
             guard let self else { return }
             self.selectionFeedback.selectionChanged()
             self.isFillPreview.toggle()
-            self.previewLayer?.videoGravity = self.isFillPreview ? .resizeAspectFill : .resizeAspect
+            let gravity: AVLayerVideoGravity = self.isFillPreview ? .resizeAspectFill : .resizeAspect
+            self.previewLayer?.videoGravity = gravity
+            self.blurredPreviewLayer.videoGravity = gravity
             self.rebuildMoreMenu()
+        }
+
+        let proRawSupported = captureEngine.isProRAWSupported
+        let proRawAction = UIAction(
+            title: proRawSupported
+                ? (preferProRAW ? "Apple ProRAW (DNG): ON" : "Apple ProRAW (DNG): OFF")
+                : "Apple ProRAW (iPhone Pro Only)",
+            image: UIImage(systemName: "camera.aperture"),
+            attributes: proRawSupported ? [] : [.disabled],
+            state: (preferProRAW && proRawSupported) ? .on : .off
+        ) { [weak self] _ in
+            self?.didTapProRAWToggle()
         }
 
         let idrAction = UIAction(
@@ -1680,6 +1823,7 @@ public final class MinimalViewController: UIViewController {
         }
 
         moreMenuButton.menu = UIMenu(title: "Pro Camera Tools", children: [
+            proRawAction,
             flashMenu,
             timerMenu,
             micAction,
@@ -1735,7 +1879,7 @@ public final class MinimalViewController: UIViewController {
         case 0:
             lastBackLens = .ultraWide
             captureEngine.applyVideoConfig(VideoConfigPayload(lens: .ultraWide, zoomFactor: 1.0)) { [weak self] _ in
-                DispatchQueue.main.async { self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
+                DispatchQueue.main.async { self?.updateBlurredPreviewLayout(); self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
             }
         case 1:
             lastBackLens = .wide
@@ -1746,18 +1890,18 @@ public final class MinimalViewController: UIViewController {
             }
             let targetZoom = wideFocalCycle[wideFocalIndex].zoom
             captureEngine.applyVideoConfig(VideoConfigPayload(lens: .wide, zoomFactor: targetZoom)) { [weak self] _ in
-                DispatchQueue.main.async { self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
+                DispatchQueue.main.async { self?.updateBlurredPreviewLayout(); self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
             }
         case 2:
             lastBackLens = .wide
             wideFocalIndex = 0
             captureEngine.applyVideoConfig(VideoConfigPayload(lens: .wide, zoomFactor: 2.0)) { [weak self] _ in
-                DispatchQueue.main.async { self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
+                DispatchQueue.main.async { self?.updateBlurredPreviewLayout(); self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
             }
         case 3:
             lastBackLens = .telephoto
             captureEngine.applyVideoConfig(VideoConfigPayload(lens: .telephoto, zoomFactor: 1.0)) { [weak self] _ in
-                DispatchQueue.main.async { self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
+                DispatchQueue.main.async { self?.updateBlurredPreviewLayout(); self?.syncProDrawerControls(); self?.rebuildFormatMenu(); self?.refreshUI() }
             }
         default:
             break
@@ -1770,6 +1914,7 @@ public final class MinimalViewController: UIViewController {
         let nextLens: LensChoice = (current == .front) ? lastBackLens : .front
         captureEngine.applyVideoConfig(VideoConfigPayload(lens: nextLens, zoomFactor: 1.0)) { [weak self] _ in
             DispatchQueue.main.async {
+                self?.updateBlurredPreviewLayout()
                 self?.syncProDrawerControls()
                 self?.rebuildFormatMenu()
                 self?.refreshUI()
@@ -1808,17 +1953,34 @@ public final class MinimalViewController: UIViewController {
 
     @objc private func didChangeProTab() {
         selectionFeedback.selectionChanged()
-        activeProTab = ProTab(rawValue: proSegmentedControl.selectedSegmentIndex) ?? .exposure
+        activeProTab = ProTab(rawValue: proSegmentedControl.selectedSegmentIndex) ?? .blur
         syncProDrawerControls()
     }
 
     @objc private func didTapShutter180Toggle() {
         impactLight.impactOccurred()
         let cfg = captureEngine.currentConfigSnapshot()
-        captureEngine.applyVideoConfig(VideoConfigPayload(shutterAngle180: !cfg.shutterAngle180)) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.syncProDrawerControls()
-                self?.refreshUI()
+        if activeProTab == .blur {
+            let nextStudio = !cfg.studioLight
+            if !cfg.cinematicBlur && nextStudio {
+                updateBlurredPreviewLayout()
+                blurredPreviewLayer.isHidden = false
+            }
+            captureEngine.applyVideoConfig(
+                VideoConfigPayload(cinematicBlur: cfg.cinematicBlur || nextStudio, studioLight: nextStudio)
+            ) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.showToast(nextStudio ? "Studio Light ON · Subject Pop" : "Studio Light OFF")
+                    self?.syncProDrawerControls()
+                    self?.refreshUI()
+                }
+            }
+        } else {
+            captureEngine.applyVideoConfig(VideoConfigPayload(shutterAngle180: !cfg.shutterAngle180)) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.syncProDrawerControls()
+                    self?.refreshUI()
+                }
             }
         }
     }
@@ -1827,6 +1989,8 @@ public final class MinimalViewController: UIViewController {
         impactLight.impactOccurred()
         let readout = captureEngine.snapshotSensorReadout()
         switch activeProTab {
+        case .blur:
+            didTapCinematicBlurToggle()
         case .exposure:
             let nextMode: CameraControlMode = (readout.exposureMode == .auto) ? .locked : .auto
             captureEngine.applyExposure(ExposurePayload(mode: nextMode, iso: nil, shutterDurationSec: nil, exposureBias: nil)) { [weak self] _ in
@@ -1873,6 +2037,20 @@ public final class MinimalViewController: UIViewController {
 
     @objc private func didSlidePrimaryProControl() {
         switch activeProTab {
+        case .blur:
+            let fStop = Double((proPrimarySlider.value * 10.0).rounded() / 10.0)
+            proPrimaryLabel.text = String(format: "Aperture ƒ/%.1f  ·  %@", fStop, blurStrengthLabel(for: fStop))
+            if blurredPreviewLayer.isHidden && !isBlackoutActive {
+                updateBlurredPreviewLayout()
+                blurredPreviewLayer.isHidden = false
+            }
+            captureEngine.applyVideoConfig(VideoConfigPayload(cinematicBlur: true, apertureFStop: fStop)) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.styleMiniCapsule(self.proModeButton, title: "ON", active: true)
+                    self.configureDockTextButton(self.blurButton, title: String(format: "ƒ%.1f", fStop), active: true)
+                }
+            }
         case .exposure:
             let readout = captureEngine.snapshotSensorReadout()
             if readout.exposureMode == .auto {
@@ -1899,6 +2077,8 @@ public final class MinimalViewController: UIViewController {
 
     @objc private func didSlideSecondaryProControl() {
         switch activeProTab {
+        case .blur:
+            break
         case .exposure:
             let iso = proPrimarySlider.value
             let shutter = Double(proSecondarySlider.value)
@@ -1914,17 +2094,40 @@ public final class MinimalViewController: UIViewController {
         }
     }
 
+    private func blurStrengthLabel(for fStop: Double) -> String {
+        switch fStop {
+        case ..<2.0:  return "Max Bokeh"
+        case ..<3.2:  return "Cinema"
+        case ..<6.0:  return "Natural"
+        case ..<10.5: return "Soft"
+        default:      return "Subtle"
+        }
+    }
+
     private func syncProDrawerControls() {
         let readout = captureEngine.snapshotSensorReadout()
         let ranges = captureEngine.activeSensorRanges()
 
-        let mode: CameraControlMode
         switch activeProTab {
+        case .blur:
+            shutter180Button.isHidden = false
+            proSecondaryStack.isHidden = true
+            rackFocusRow.isHidden = true
+            styleMiniCapsule(shutter180Button, title: "Studio", active: readout.config.studioLight)
+            styleMiniCapsule(proModeButton, title: readout.config.cinematicBlur ? "ON" : "OFF", active: readout.config.cinematicBlur)
+
+            proPrimarySlider.minimumValue = 1.4
+            proPrimarySlider.maximumValue = 16.0
+            let fStop = max(1.4, min(16.0, readout.config.apertureFStop))
+            proPrimarySlider.value = Float(fStop)
+            proPrimaryLabel.text = String(format: "Aperture ƒ/%.1f  ·  %@", fStop, blurStrengthLabel(for: fStop))
+
         case .exposure:
-            mode = readout.exposureMode
+            let mode = readout.exposureMode
             shutter180Button.isHidden = false
             rackFocusRow.isHidden = true
             styleMiniCapsule(shutter180Button, title: "180°", active: readout.config.shutterAngle180)
+            styleMiniCapsule(proModeButton, title: mode.rawValue.uppercased(), active: mode != .auto)
 
             if mode == .auto {
                 proSecondaryStack.isHidden = true
@@ -1947,20 +2150,22 @@ public final class MinimalViewController: UIViewController {
             }
 
         case .focus:
-            mode = readout.focusMode
+            let mode = readout.focusMode
             shutter180Button.isHidden = true
             proSecondaryStack.isHidden = true
             rackFocusRow.isHidden = false
+            styleMiniCapsule(proModeButton, title: mode.rawValue.uppercased(), active: mode != .auto)
             proPrimarySlider.minimumValue = 0.0
             proPrimarySlider.maximumValue = 1.0
             proPrimarySlider.value = max(0.0, min(1.0, readout.lensPosition))
             proPrimaryLabel.text = String(format: "Optical Focus %.2f", proPrimarySlider.value)
 
         case .whiteBalance:
-            mode = readout.whiteBalanceMode
+            let mode = readout.whiteBalanceMode
             shutter180Button.isHidden = true
             rackFocusRow.isHidden = true
             proSecondaryStack.isHidden = false
+            styleMiniCapsule(proModeButton, title: mode.rawValue.uppercased(), active: mode != .auto)
             proPrimarySlider.minimumValue = 2500
             proPrimarySlider.maximumValue = 9000
             proPrimarySlider.value = max(2500, min(9000, readout.tempKelvin))
@@ -1971,8 +2176,6 @@ public final class MinimalViewController: UIViewController {
             proSecondarySlider.value = max(-100, min(100, readout.tint))
             proSecondaryLabel.text = String(format: "Tint %+.0f", proSecondarySlider.value)
         }
-
-        styleMiniCapsule(proModeButton, title: mode.rawValue.uppercased(), active: mode != .auto)
     }
 
     // MARK: - OLED Blackout Mode
@@ -1992,6 +2195,8 @@ public final class MinimalViewController: UIViewController {
                 self.stopHorizonMotion()
                 self.previewLayer?.session = nil
                 self.previewLayer?.isHidden = true
+                self.blurredPreviewLayer.isHidden = true
+                self.flushBlurredPreviewLayer()
                 self.gridLayer.isHidden = true
                 self.scopeMaskLayer.isHidden = true
                 self.scopeBorderLayer.isHidden = true
@@ -2015,6 +2220,8 @@ public final class MinimalViewController: UIViewController {
                 self.restoreBrightnessIfNeeded()
                 self.previewLayer?.session = self.captureEngine.captureSession
                 self.previewLayer?.isHidden = false
+                let blurOn = self.captureEngine.currentConfigSnapshot().cinematicBlur
+                self.blurredPreviewLayer.isHidden = !blurOn
                 self.gridLayer.isHidden = !self.isGridVisible
                 self.topBarStack.isHidden = false
                 self.audioMeterPill.isHidden = false
@@ -2044,6 +2251,7 @@ public final class MinimalViewController: UIViewController {
     }
 
     private func updatePreviewOrientation() {
+        updateBlurredPreviewLayout()
         guard let connection = previewLayer?.connection else { return }
         let interfaceOrientation = view.window?.windowScene?.interfaceOrientation ?? .landscapeRight
 
@@ -2125,6 +2333,9 @@ public final class MinimalViewController: UIViewController {
             stabilization: sensor.config.stabilization,
             zoomFactor: sensor.config.zoomFactor,
             shutterAngle180: sensor.config.shutterAngle180,
+            cinematicBlur: sensor.config.cinematicBlur,
+            apertureFStop: sensor.config.apertureFStop,
+            studioLight: sensor.config.studioLight,
             bitrateMbps: sensor.config.bitrateMbps,
             gopFrames: sensor.config.gopFrames,
             audioEnabled: sensor.config.audioEnabled,
@@ -2157,6 +2368,15 @@ public final class MinimalViewController: UIViewController {
         guard !isBlackoutActive else { return }
 
         let t = buildTelemetry()
+
+        // Keep live blurred viewfinder layer synchronized with both local taps and remote PC commands.
+        if !t.cinematicBlur && !blurredPreviewLayer.isHidden {
+            blurredPreviewLayer.isHidden = true
+            flushBlurredPreviewLayer()
+        } else if t.cinematicBlur && blurredPreviewLayer.isHidden {
+            updateBlurredPreviewLayout()
+            blurredPreviewLayer.isHidden = false
+        }
 
         // 1. USB Status Pill
         switch transportState {
@@ -2265,11 +2485,14 @@ public final class MinimalViewController: UIViewController {
         // 6. Expanded Telemetry Card
         if isTelemetryExpanded {
             let audioStr = t.audioEnabled ? "\(t.audioSampleRate / 1000)kHz PCM" : "Muted"
+            let blurStr = t.cinematicBlur
+                ? String(format: "ƒ/%.1f%@", t.apertureFStop, t.studioLight ? " + Studio" : "")
+                : "Off"
             telemetryTextLabel.text = String(
-                format: "USB Loopback : 127.0.0.1:%d\nCinema Feed  : %dx%d @ %dfps %@ (%@)\nStabilization: %@  |  Zoom %.2fx  |  GOP %d\nThroughput   : %.1f Mbps  |  Sent %llu  |  Drop %llu\nAudio Stream : %@ (%llu pkts)\nSensor Live  : ISO %.0f · %@ · %dK · Foc %.2f\nThermal      : %@",
+                format: "USB Loopback : 127.0.0.1:%d\nCinema Feed  : %dx%d @ %dfps %@ (%@)\nBokeh Blur   : %@  |  Stab %@  |  Zoom %.2fx\nThroughput   : %.1f Mbps  |  Sent %llu  |  Drop %llu\nAudio Stream : %@ (%llu pkts)\nSensor Live  : ISO %.0f · %@ · %dK · Foc %.2f\nThermal      : %@",
                 transport.port,
                 t.width, t.height, t.fps, t.encoding.rawValue.uppercased(), t.colorProfile.rawValue,
-                t.stabilization.rawValue, t.zoomFactor, t.gopFrames,
+                blurStr, t.stabilization.rawValue, t.zoomFactor,
                 t.estimatedBitrateMbps, t.sentVideoFrames, t.droppedVideoFrames,
                 audioStr, t.sentAudioPackets,
                 t.currentISO, formatShutter(t.currentShutterSec), Int(t.currentTempKelvin.rounded()), t.currentLensPosition,
@@ -2307,7 +2530,8 @@ public final class MinimalViewController: UIViewController {
             tint: t.torchActive ? .black : .white,
             highlightedBg: t.torchActive ? .systemYellow : nil
         )
-        configureDockTextButton(rawButton, title: "RAW", active: preferProRAW && captureEngine.isProRAWSupported)
+        let blurTitle = t.cinematicBlur ? String(format: "ƒ%.1f", t.apertureFStop) : "ƒ"
+        configureDockTextButton(blurButton, title: blurTitle, active: t.cinematicBlur)
         configureDockIconButton(
             proToggleButton,
             symbol: "slider.horizontal.3",

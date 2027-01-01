@@ -122,7 +122,7 @@ Immediately following byte 15:
 Every command is a UTF-8 JSON `ControlCommandEnvelope`:
 
 ```json
-// Switch to Wide 4K24 Cinema, 10-bit Apple Log HEVC, 180-degree shutter lock, 35mm crop
+// Switch to Wide 4K24 Cinema, 10-bit Apple Log HEVC, 180-degree shutter lock, 35mm crop, Cinematic Bokeh f/2.0
 {
   "id": "cmd-01",
   "type": "configureVideo",
@@ -135,6 +135,9 @@ Every command is a UTF-8 JSON `ControlCommandEnvelope`:
     "colorProfile": "appleLog",
     "zoomFactor": 1.46,
     "shutterAngle180": true,
+    "cinematicBlur": true,
+    "apertureFStop": 2.0,
+    "studioLight": false,
     "bitrateMbps": 80.0,
     "gopFrames": 1,
     "stabilization": "cinematic"
@@ -213,6 +216,13 @@ Sent automatically upon connect (capabilities + initial telemetry), on every com
     "height": 1080,
     "fps": 60,
     "encoding": "h264",
+    "colorProfile": "sdrRec709",
+    "stabilization": "off",
+    "zoomFactor": 1.0,
+    "shutterAngle180": false,
+    "cinematicBlur": true,
+    "apertureFStop": 2.0,
+    "studioLight": false,
     "bitrateMbps": 35.0,
     "gopFrames": 30,
     "audioEnabled": true,
@@ -221,6 +231,7 @@ Sent automatically upon connect (capabilities + initial telemetry), on every com
     "blackoutActive": true,
     "torchActive": false,
     "exposureMode": "manual",
+    "exposureBias": 0.0,
     "currentISO": 100.0,
     "currentShutterSec": 0.008333,
     "focusMode": "locked",

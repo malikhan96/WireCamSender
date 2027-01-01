@@ -17,10 +17,10 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "1.3.0",
-          "buildVersion": "5",
+          "version": "1.4.0",
+          "buildVersion": "6",
           "date": "2027-01-01",
-          "localizedDescription": "Full iPhone 15 Pro Camera upgrade: dedicated Record Video button with live REC timer & Photos save, Click Picture shutter button with HEIF/ProRAW capture & Flash, 3s/10s self-timer, capture thumbnail preview, and real-time 48 kHz audio VU meter alongside wired USB streaming.",
+          "localizedDescription": "iPhone Cinematic Mode background bokeh blur (ƒ/1.4 to ƒ/16.0 adjustable aperture) + Studio Light subject-pop background dim powered by Apple Neural Engine & Metal. Works live on viewfinder, recorded video, wired USB stream, and high-accuracy Portrait photos with zero overhead when off.",
           "downloadURL": "https://github.com/malikhan96/WireCamSender/releases/download/latest/WireCamSender.ipa",
           "size": 250000,
           "minOSVersion": "16.0"
