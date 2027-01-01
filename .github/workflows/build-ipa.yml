@@ -15,8 +15,10 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Show Xcode version
+      - name: Generate Xcode project with XcodeGen
         run: |
+          brew install xcodegen
+          xcodegen generate --spec project.yml
           xcodebuild -version
 
       - name: Build WireCamSender.app (Release, unsigned)
