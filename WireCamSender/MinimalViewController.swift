@@ -116,7 +116,6 @@ private final class HorizonLevelView: UIView {
     }
 
     func update(angleRadians: Double) {
-        // Normalize angle relative to nearest 90-degree cardinal (portrait or landscape)
         let quarter = Double.pi / 2.0
         let nearestCardinal = (angleRadians / quarter).rounded() * quarter
         let delta = angleRadians - nearestCardinal
@@ -137,12 +136,145 @@ private final class HorizonLevelView: UIView {
     }
 }
 
-// MARK: - MinimalViewController (iPhone 15 Pro Cinema + iOS 26/27 Liquid Glass UI/UX)
+// MARK: - Live Pro Audio VU Meter Pill
 
-/// Native iOS 26/27 Liquid Glass Pro Cinema Camera UI for WireCamSender.
-/// Features Apple Log 10-bit, HLG HDR, 24 fps cinema cadence, 180-degree shutter lock,
-/// iPhone 15 Pro 24/28/35/48mm optical focal lengths, A-B optical rack-focus puller,
-/// 2.39:1 Cinema Scope matte guides, CoreMotion horizon level, and zero-overhead OLED Blackout.
+private final class AudioLevelMeterView: UIView {
+    private let segmentCount = 10
+    private var segments: [UIView] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+        let stack = UIStackView()
+        stack.axis = .horizontal
+        stack.spacing = 2
+        stack.distribution = .fillEqually
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor)
+        ])
+
+        for _ in 0..<segmentCount {
+            let bar = UIView()
+            bar.layer.cornerRadius = 1.5
+            bar.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+            stack.addArrangedSubview(bar)
+            segments.append(bar)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    func update(level: Float, muted: Bool) {
+        let litCount = muted ? 0 : Int((max(0, min(1, level)) * Float(segmentCount)).rounded())
+        for i in 0..<segmentCount {
+            if i < litCount {
+                if i >= 8 {
+                    segments[i].backgroundColor = .systemRed
+                } else if i >= 6 {
+                    segments[i].backgroundColor = .systemYellow
+                } else {
+                    segments[i].backgroundColor = .systemGreen
+                }
+            } else {
+                segments[i].backgroundColor = UIColor.white.withAlphaComponent(0.15)
+            }
+        }
+    }
+}
+
+// MARK: - Iconic Apple Pro Record Button (Morphs Red Circle <-> Rounded Stop Square)
+
+private final class CinemaRecordButton: UIControl {
+    private let outerRing = UIView()
+    private let innerShape = UIView()
+    private var innerWidthConstraint: NSLayoutConstraint!
+    private var innerHeightConstraint: NSLayoutConstraint!
+
+    var isRecordingActive: Bool = false {
+        didSet {
+            animateState()
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        outerRing.translatesAutoresizingMaskIntoConstraints = false
+        outerRing.isUserInteractionEnabled = false
+        outerRing.backgroundColor = UIColor.black.withAlphaComponent(0.25)
+        outerRing.layer.cornerRadius = 36
+        outerRing.layer.borderWidth = 3.5
+        outerRing.layer.borderColor = UIColor.white.cgColor
+        addSubview(outerRing)
+
+        innerShape.translatesAutoresizingMaskIntoConstraints = false
+        innerShape.isUserInteractionEnabled = false
+        innerShape.backgroundColor = .systemRed
+        innerShape.layer.cornerRadius = 28
+        innerShape.layer.cornerCurve = .continuous
+        addSubview(innerShape)
+
+        innerWidthConstraint = innerShape.widthAnchor.constraint(equalToConstant: 56)
+        innerHeightConstraint = innerShape.heightAnchor.constraint(equalToConstant: 56)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 72),
+            heightAnchor.constraint(equalToConstant: 72),
+
+            outerRing.topAnchor.constraint(equalTo: topAnchor),
+            outerRing.bottomAnchor.constraint(equalTo: bottomAnchor),
+            outerRing.leadingAnchor.constraint(equalTo: leadingAnchor),
+            outerRing.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            innerShape.centerXAnchor.constraint(equalTo: centerXAnchor),
+            innerShape.centerYAnchor.constraint(equalTo: centerYAnchor),
+            innerWidthConstraint,
+            innerHeightConstraint
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            UIView.animate(withDuration: 0.12) {
+                self.innerShape.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.90, y: 0.90) : .identity
+            }
+        }
+    }
+
+    private func animateState() {
+        let size: CGFloat = isRecordingActive ? 28 : 56
+        let radius: CGFloat = isRecordingActive ? 7 : 28
+        innerWidthConstraint.constant = size
+        innerHeightConstraint.constant = size
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.78,
+            initialSpringVelocity: 0.6,
+            options: [.beginFromCurrentState]
+        ) {
+            self.innerShape.layer.cornerRadius = radius
+            self.layoutIfNeeded()
+        }
+    }
+}
+
+// MARK: - MinimalViewController (iPhone 15 Pro Camera + USB Sensor Bridge + iOS 26/27 Liquid Glass)
+
 public final class MinimalViewController: UIViewController {
 
     private enum ProTab: Int {
@@ -157,28 +289,31 @@ public final class MinimalViewController: UIViewController {
         case vertical916
     }
 
-    private struct FocalPreset {
-        let label: String
-        let lens: LensChoice
-        let zoom: Double
-    }
-
     private let transport: USBTransportServer
     private let captureEngine: CameraCaptureEngine
 
-    // Viewfinder, Grid, Scope Guides & Horizon Level
+    // Viewfinder, Grid, Scope Guides, Shutter Flash & Horizon Level
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private let gridLayer = CAShapeLayer()
     private let scopeMaskLayer = CAShapeLayer()
     private let scopeBorderLayer = CAShapeLayer()
+    private let shutterFlashView = UIView()
     private let focusReticle = FocusReticleView()
     private let horizonLevelView = HorizonLevelView()
+    private let countdownLabel = UILabel()
     private let motionManager = CMMotionManager()
 
     private var isGridVisible: Bool = false
     private var isHorizonLevelVisible: Bool = false
     private var aspectGuideMode: AspectGuideMode = .off
     private var isFillPreview: Bool = false
+
+    // Photo Pro settings
+    private var photoFlashMode: AVCaptureDevice.FlashMode = .off
+    private var preferProRAW: Bool = false
+    private var selfTimerSeconds: Int = 0 // 0, 3, 10
+    private var countdownTimer: Timer?
+    private var remainingCountdown: Int = 0
 
     // Top Liquid Glass Bar
     private let topBarStack = UIStackView()
@@ -196,9 +331,20 @@ public final class MinimalViewController: UIViewController {
     private let batteryIcon = UIImageView()
     private let batteryLabel = UILabel()
 
-    // AE/AF Lock Pill
+    // Live Audio VU Meter Pill + REC Timer Pill + AE/AF Lock Pill + Toast Pill
+    private let audioMeterPill = GlassPillView(cornerRadius: 11, interactive: false)
+    private let audioMeterIcon = UIImageView()
+    private let audioMeterView = AudioLevelMeterView()
+
+    private let recTimerPill = GlassPillView(cornerRadius: 14, interactive: false)
+    private let recDot = UIView()
+    private let recTimeLabel = UILabel()
+
     private let lockBadge = GlassPillView(cornerRadius: 13, interactive: true)
     private let lockBadgeButton = UIButton(type: .system)
+
+    private let toastPill = GlassPillView(cornerRadius: 15, interactive: false)
+    private let toastLabel = UILabel()
 
     // Expandable Telemetry Glass Card
     private let telemetryCard = GlassPillView(cornerRadius: 18, interactive: false)
@@ -225,12 +371,11 @@ public final class MinimalViewController: UIViewController {
     private var isProDrawerOpen: Bool = false
     private var activeProTab: ProTab = .exposure
 
-    // iPhone 15 Pro Optical Focal-Length Wheel (0.5×, 24/28/35mm, 2×, 3×) + Flip
+    // iPhone 15 Pro Optical Focal-Length Wheel + Flip
     private let lensRowStack = UIStackView()
-    private let lensPill = GlassPillView(cornerRadius: 22, interactive: true)
+    private let lensPill = GlassPillView(cornerRadius: 21, interactive: true)
     private let lensStack = UIStackView()
     private var lensWheelButtons: [UIButton] = []
-    private var lensWheelChoices: [LensChoice] = []
     private let wideFocalCycle: [(label: String, zoom: Double)] = [
         ("1×", 1.0),
         ("28mm", 1.17),
@@ -238,14 +383,21 @@ public final class MinimalViewController: UIViewController {
     ]
     private var wideFocalIndex: Int = 0
     private var pinchBaseZoom: Double = 1.0
-    private let flipPill = GlassPillView(cornerRadius: 22, interactive: true)
+    private let flipPill = GlassPillView(cornerRadius: 21, interactive: true)
     private let flipButton = UIButton(type: .system)
     private var lastBackLens: LensChoice = .wide
 
-    // Bottom Liquid Glass Pro Dock
-    private let bottomDock = GlassPillView(cornerRadius: 31, interactive: true)
+    // Pro Camera Capture Row (Last Thumbnail | Record Button | Click Picture Shutter)
+    private let captureRowStack = UIStackView()
+    private let thumbnailButton = UIButton(type: .custom)
+    private let recordButton = CinemaRecordButton()
+    private let photoShutterPill = GlassPillView(cornerRadius: 28, interactive: true)
+    private let photoShutterButton = UIButton(type: .system)
+
+    // Bottom Liquid Glass Pro Utility Dock
+    private let bottomDock = GlassPillView(cornerRadius: 26, interactive: true)
     private let torchButton = UIButton(type: .system)
-    private let micButton = UIButton(type: .system)
+    private let rawButton = UIButton(type: .system)
     private let blackoutButton = UIButton(type: .system)
     private let proToggleButton = UIButton(type: .system)
     private let moreMenuButton = UIButton(type: .system)
@@ -257,9 +409,11 @@ public final class MinimalViewController: UIViewController {
     private let selectionFeedback = UISelectionFeedbackGenerator()
     private let impactLight = UIImpactFeedbackGenerator(style: .light)
     private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
+    private let notificationFeedback = UINotificationFeedbackGenerator()
 
-    // State
+    // Timers & State
     private var telemetryTimer: Timer?
+    private var meterAndRecTimer: Timer?
     private var transportState: USBTransportState = .stopped
     private var isBlackoutActive: Bool = false
     private var savedScreenBrightness: CGFloat?
@@ -278,6 +432,8 @@ public final class MinimalViewController: UIViewController {
 
     deinit {
         telemetryTimer?.invalidate()
+        meterAndRecTimer?.invalidate()
+        countdownTimer?.invalidate()
         stopHorizonMotion()
         for token in observers {
             NotificationCenter.default.removeObserver(token)
@@ -304,9 +460,10 @@ public final class MinimalViewController: UIViewController {
 
         setupPreviewAndGuides()
         setupTopBar()
-        setupLockBadge()
+        setupAudioMeterAndStatusBadges()
         setupTelemetryCard()
         setupBottomDock()
+        setupCaptureRow()
         setupLensWheel()
         setupProDrawer()
         setupBlackoutHint()
@@ -334,19 +491,20 @@ public final class MinimalViewController: UIViewController {
             }
         }
 
-        startTelemetryTimer()
+        startTimers()
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         previewLayer?.frame = view.bounds
+        shutterFlashView.frame = view.bounds
         horizonLevelView.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         updatePreviewOrientation()
         updateGridPath()
         updateAspectGuidePaths()
     }
 
-    // MARK: - Viewfinder, Rule-of-Thirds Grid, 2.39:1 Cinema Scope & Horizon Level
+    // MARK: - Viewfinder, Guides, Shutter Flash & Countdown
 
     private func setupPreviewAndGuides() {
         let layer = AVCaptureVideoPreviewLayer(session: captureEngine.captureSession)
@@ -355,7 +513,6 @@ public final class MinimalViewController: UIViewController {
         view.layer.insertSublayer(layer, at: 0)
         self.previewLayer = layer
 
-        // Translucent Cinema Scope / 9:16 matte guide (preview only — never touches USB stream!)
         scopeMaskLayer.fillRule = .evenOdd
         scopeMaskLayer.fillColor = UIColor.black.withAlphaComponent(0.55).cgColor
         scopeMaskLayer.isHidden = true
@@ -373,9 +530,29 @@ public final class MinimalViewController: UIViewController {
         gridLayer.isHidden = true
         view.layer.addSublayer(gridLayer)
 
+        shutterFlashView.backgroundColor = .black
+        shutterFlashView.alpha = 0
+        shutterFlashView.isUserInteractionEnabled = false
+        view.addSubview(shutterFlashView)
+
         horizonLevelView.isHidden = true
         view.addSubview(horizonLevelView)
         view.addSubview(focusReticle)
+
+        countdownLabel.translatesAutoresizingMaskIntoConstraints = false
+        countdownLabel.font = .monospacedDigitSystemFont(ofSize: 78, weight: .bold)
+        countdownLabel.textColor = .white
+        countdownLabel.layer.shadowColor = UIColor.black.cgColor
+        countdownLabel.layer.shadowOpacity = 0.6
+        countdownLabel.layer.shadowRadius = 8
+        countdownLabel.layer.shadowOffset = .zero
+        countdownLabel.alpha = 0
+        view.addSubview(countdownLabel)
+
+        NSLayoutConstraint.activate([
+            countdownLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            countdownLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
+        ])
     }
 
     private func updateGridPath() {
@@ -447,7 +624,7 @@ public final class MinimalViewController: UIViewController {
         horizonLevelView.isHidden = true
     }
 
-    // MARK: - Top Liquid Glass Status Bar
+    // MARK: - Top Liquid Glass Bar
 
     private func setupTopBar() {
         statusDot.translatesAutoresizingMaskIntoConstraints = false
@@ -554,28 +731,110 @@ public final class MinimalViewController: UIViewController {
         rebuildFormatMenu()
     }
 
-    // MARK: - AE/AF Lock / 180° Shutter Badge
+    // MARK: - Live Audio VU Meter, REC Timer Pill, AE/AF Lock Pill & Toast
 
-    private func setupLockBadge() {
+    private func setupAudioMeterAndStatusBadges() {
+        // 1. Compact live audio VU meter right under USB pill
+        audioMeterIcon.image = UIImage(
+            systemName: "mic.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        )
+        audioMeterIcon.tintColor = .systemTeal
+
+        let meterRow = UIStackView(arrangedSubviews: [audioMeterIcon, audioMeterView])
+        meterRow.axis = .horizontal
+        meterRow.spacing = 6
+        meterRow.alignment = .center
+        meterRow.translatesAutoresizingMaskIntoConstraints = false
+        audioMeterPill.contentView.addSubview(meterRow)
+        view.addSubview(audioMeterPill)
+
+        // 2. Glowing red REC 00:00 pill (top center while recording)
+        recDot.translatesAutoresizingMaskIntoConstraints = false
+        recDot.backgroundColor = .systemRed
+        recDot.layer.cornerRadius = 4
+
+        recTimeLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .bold)
+        recTimeLabel.textColor = .white
+        recTimeLabel.text = "00:00"
+
+        let recStack = UIStackView(arrangedSubviews: [recDot, recTimeLabel])
+        recStack.axis = .horizontal
+        recStack.spacing = 6
+        recStack.alignment = .center
+        recStack.translatesAutoresizingMaskIntoConstraints = false
+        recTimerPill.contentView.addSubview(recStack)
+        recTimerPill.isHidden = true
+        view.addSubview(recTimerPill)
+
+        // 3. AE/AF Lock / 180° Shutter Badge
         var cfg = UIButton.Configuration.plain()
         cfg.baseForegroundColor = .systemYellow
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 11, bottom: 4, trailing: 11)
         lockBadgeButton.configuration = cfg
         lockBadgeButton.addTarget(self, action: #selector(didTapUnlockAEAF), for: .touchUpInside)
         lockBadgeButton.translatesAutoresizingMaskIntoConstraints = false
-
         lockBadge.isHidden = true
         lockBadge.contentView.addSubview(lockBadgeButton)
         view.addSubview(lockBadge)
 
+        // 4. Floating Toast Capsule ("Photo Saved", "Video Saved to Photos", etc.)
+        toastLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        toastLabel.textColor = .white
+        toastLabel.translatesAutoresizingMaskIntoConstraints = false
+        toastPill.contentView.addSubview(toastLabel)
+        toastPill.alpha = 0
+        toastPill.isUserInteractionEnabled = false
+        view.addSubview(toastPill)
+
         NSLayoutConstraint.activate([
+            audioMeterView.widthAnchor.constraint(equalToConstant: 56),
+            audioMeterView.heightAnchor.constraint(equalToConstant: 7),
+            audioMeterPill.heightAnchor.constraint(equalToConstant: 22),
+            audioMeterPill.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            audioMeterPill.topAnchor.constraint(equalTo: topBarStack.bottomAnchor, constant: 8),
+            meterRow.leadingAnchor.constraint(equalTo: audioMeterPill.contentView.leadingAnchor, constant: 8),
+            meterRow.trailingAnchor.constraint(equalTo: audioMeterPill.contentView.trailingAnchor, constant: -8),
+            meterRow.centerYAnchor.constraint(equalTo: audioMeterPill.contentView.centerYAnchor),
+
+            recDot.widthAnchor.constraint(equalToConstant: 8),
+            recDot.heightAnchor.constraint(equalToConstant: 8),
+            recTimerPill.heightAnchor.constraint(equalToConstant: 28),
+            recTimerPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            recTimerPill.topAnchor.constraint(equalTo: topBarStack.bottomAnchor, constant: 8),
+            recStack.leadingAnchor.constraint(equalTo: recTimerPill.contentView.leadingAnchor, constant: 11),
+            recStack.trailingAnchor.constraint(equalTo: recTimerPill.contentView.trailingAnchor, constant: -11),
+            recStack.centerYAnchor.constraint(equalTo: recTimerPill.contentView.centerYAnchor),
+
             lockBadge.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            lockBadge.topAnchor.constraint(equalTo: topBarStack.bottomAnchor, constant: 10),
+            lockBadge.topAnchor.constraint(equalTo: recTimerPill.bottomAnchor, constant: 6),
             lockBadgeButton.topAnchor.constraint(equalTo: lockBadge.contentView.topAnchor),
             lockBadgeButton.bottomAnchor.constraint(equalTo: lockBadge.contentView.bottomAnchor),
             lockBadgeButton.leadingAnchor.constraint(equalTo: lockBadge.contentView.leadingAnchor),
-            lockBadgeButton.trailingAnchor.constraint(equalTo: lockBadge.contentView.trailingAnchor)
+            lockBadgeButton.trailingAnchor.constraint(equalTo: lockBadge.contentView.trailingAnchor),
+
+            toastPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            toastPill.topAnchor.constraint(equalTo: topBarStack.bottomAnchor, constant: 46),
+            toastPill.heightAnchor.constraint(equalToConstant: 30),
+            toastLabel.leadingAnchor.constraint(equalTo: toastPill.contentView.leadingAnchor, constant: 14),
+            toastLabel.trailingAnchor.constraint(equalTo: toastPill.contentView.trailingAnchor, constant: -14),
+            toastLabel.centerYAnchor.constraint(equalTo: toastPill.contentView.centerYAnchor)
         ])
+    }
+
+    private func showToast(_ text: String) {
+        toastLabel.text = text
+        toastPill.layer.removeAllAnimations()
+        toastPill.alpha = 0
+        toastPill.transform = CGAffineTransform(translationX: 0, y: -6)
+        UIView.animate(withDuration: 0.22) {
+            self.toastPill.alpha = 1
+            self.toastPill.transform = .identity
+        } completion: { _ in
+            UIView.animate(withDuration: 0.35, delay: 1.5, options: [.beginFromCurrentState]) {
+                self.toastPill.alpha = 0
+            }
+        }
     }
 
     // MARK: - Expandable Telemetry Glass Card
@@ -592,9 +851,9 @@ public final class MinimalViewController: UIViewController {
         telemetryCard.contentView.addSubview(telemetryTextLabel)
 
         NSLayoutConstraint.activate([
-            telemetryCard.topAnchor.constraint(equalTo: topBarStack.bottomAnchor, constant: 10),
-            telemetryCard.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
-            telemetryCard.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
+            telemetryCard.topAnchor.constraint(equalTo: audioMeterPill.bottomAnchor, constant: 8),
+            telemetryCard.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
+            telemetryCard.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
 
             telemetryTextLabel.topAnchor.constraint(equalTo: telemetryCard.contentView.topAnchor, constant: 12),
             telemetryTextLabel.bottomAnchor.constraint(equalTo: telemetryCard.contentView.bottomAnchor, constant: -12),
@@ -603,7 +862,7 @@ public final class MinimalViewController: UIViewController {
         ])
     }
 
-    // MARK: - Bottom Liquid Glass Pro Dock
+    // MARK: - Bottom Liquid Glass Utility Dock
 
     private func setupBottomDock() {
         view.addSubview(bottomDock)
@@ -611,26 +870,10 @@ public final class MinimalViewController: UIViewController {
         configureDockIconButton(torchButton, symbol: "flashlight.off.fill", tint: .white)
         torchButton.addTarget(self, action: #selector(didTapTorchToggle), for: .touchUpInside)
 
-        configureDockIconButton(micButton, symbol: "mic.fill", tint: .systemTeal)
-        micButton.addTarget(self, action: #selector(didTapMicToggle), for: .touchUpInside)
+        configureDockTextButton(rawButton, title: "RAW", active: false)
+        rawButton.addTarget(self, action: #selector(didTapProRAWToggle), for: .touchUpInside)
 
-        var blackoutCfg = UIButton.Configuration.filled()
-        blackoutCfg.image = UIImage(
-            systemName: "moon.stars.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        )
-        blackoutCfg.title = "Blackout"
-        blackoutCfg.imagePadding = 6
-        blackoutCfg.baseForegroundColor = .black
-        blackoutCfg.baseBackgroundColor = .white
-        blackoutCfg.cornerStyle = .capsule
-        blackoutCfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
-        blackoutCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-            var out = incoming
-            out.font = .systemFont(ofSize: 13.5, weight: .bold)
-            return out
-        }
-        blackoutButton.configuration = blackoutCfg
+        configureDockIconButton(blackoutButton, symbol: "moon.stars.fill", tint: .white)
         blackoutButton.addTarget(self, action: #selector(didTapBlackoutButton), for: .touchUpInside)
 
         configureDockIconButton(proToggleButton, symbol: "slider.horizontal.3", tint: .white)
@@ -641,7 +884,7 @@ public final class MinimalViewController: UIViewController {
 
         let dockStack = UIStackView(arrangedSubviews: [
             torchButton,
-            micButton,
+            rawButton,
             blackoutButton,
             proToggleButton,
             moreMenuButton
@@ -655,13 +898,13 @@ public final class MinimalViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             bottomDock.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            bottomDock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -14),
-            bottomDock.heightAnchor.constraint(equalToConstant: 62),
+            bottomDock.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
+            bottomDock.heightAnchor.constraint(equalToConstant: 52),
             bottomDock.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
             bottomDock.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
 
-            dockStack.leadingAnchor.constraint(equalTo: bottomDock.contentView.leadingAnchor, constant: 14),
-            dockStack.trailingAnchor.constraint(equalTo: bottomDock.contentView.trailingAnchor, constant: -14),
+            dockStack.leadingAnchor.constraint(equalTo: bottomDock.contentView.leadingAnchor, constant: 12),
+            dockStack.trailingAnchor.constraint(equalTo: bottomDock.contentView.trailingAnchor, constant: -12),
             dockStack.centerYAnchor.constraint(equalTo: bottomDock.contentView.centerYAnchor)
         ])
 
@@ -672,13 +915,89 @@ public final class MinimalViewController: UIViewController {
         var cfg = UIButton.Configuration.filled()
         cfg.image = UIImage(
             systemName: symbol,
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         )
         cfg.baseForegroundColor = tint
         cfg.baseBackgroundColor = highlightedBg ?? UIColor.white.withAlphaComponent(0.10)
         cfg.cornerStyle = .capsule
-        cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 10, bottom: 8, trailing: 10)
         button.configuration = cfg
+    }
+
+    private func configureDockTextButton(_ button: UIButton, title: String, active: Bool) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title
+        cfg.baseForegroundColor = active ? .black : UIColor.white.withAlphaComponent(0.85)
+        cfg.baseBackgroundColor = active ? .systemYellow : UIColor.white.withAlphaComponent(0.10)
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 11, bottom: 8, trailing: 11)
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = .monospacedSystemFont(ofSize: 11.5, weight: .bold)
+            return out
+        }
+        button.configuration = cfg
+    }
+
+    // MARK: - Hero Pro Camera Capture Row (Thumbnail | Record Button | Click Picture Shutter)
+
+    private func setupCaptureRow() {
+        // 1. Left: Last Captured Photo/Video Thumbnail
+        thumbnailButton.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailButton.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        thumbnailButton.layer.cornerRadius = 12
+        thumbnailButton.layer.cornerCurve = .continuous
+        thumbnailButton.layer.borderWidth = 1.2
+        thumbnailButton.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
+        thumbnailButton.clipsToBounds = true
+        thumbnailButton.imageView?.contentMode = .scaleAspectFill
+        thumbnailButton.setImage(
+            UIImage(systemName: "photo.on.rectangle.angled", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)),
+            for: .normal
+        )
+        thumbnailButton.tintColor = UIColor.white.withAlphaComponent(0.65)
+        thumbnailButton.addTarget(self, action: #selector(didTapThumbnail), for: .touchUpInside)
+
+        // 2. Center: Iconic Red Cinema Record Button
+        recordButton.addTarget(self, action: #selector(didTapRecordButton), for: .touchUpInside)
+
+        // 3. Right: Dedicated Click Picture (Photo Shutter) Glass Button
+        var photoCfg = UIButton.Configuration.filled()
+        photoCfg.image = UIImage(
+            systemName: "camera.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .semibold)
+        )
+        photoCfg.baseForegroundColor = .black
+        photoCfg.baseBackgroundColor = .white
+        photoCfg.cornerStyle = .capsule
+        photoShutterButton.configuration = photoCfg
+        photoShutterButton.translatesAutoresizingMaskIntoConstraints = false
+        photoShutterButton.addTarget(self, action: #selector(didTapClickPictureButton), for: .touchUpInside)
+        photoShutterPill.contentView.addSubview(photoShutterButton)
+
+        captureRowStack.axis = .horizontal
+        captureRowStack.spacing = 30
+        captureRowStack.alignment = .center
+        captureRowStack.translatesAutoresizingMaskIntoConstraints = false
+        captureRowStack.addArrangedSubview(thumbnailButton)
+        captureRowStack.addArrangedSubview(recordButton)
+        captureRowStack.addArrangedSubview(photoShutterPill)
+        view.addSubview(captureRowStack)
+
+        NSLayoutConstraint.activate([
+            thumbnailButton.widthAnchor.constraint(equalToConstant: 48),
+            thumbnailButton.heightAnchor.constraint(equalToConstant: 48),
+
+            photoShutterPill.widthAnchor.constraint(equalToConstant: 56),
+            photoShutterPill.heightAnchor.constraint(equalToConstant: 56),
+            photoShutterButton.topAnchor.constraint(equalTo: photoShutterPill.contentView.topAnchor, constant: 4),
+            photoShutterButton.bottomAnchor.constraint(equalTo: photoShutterPill.contentView.bottomAnchor, constant: -4),
+            photoShutterButton.leadingAnchor.constraint(equalTo: photoShutterPill.contentView.leadingAnchor, constant: 4),
+            photoShutterButton.trailingAnchor.constraint(equalTo: photoShutterPill.contentView.trailingAnchor, constant: -4),
+
+            captureRowStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            captureRowStack.bottomAnchor.constraint(equalTo: bottomDock.topAnchor, constant: -12)
+        ])
     }
 
     // MARK: - iPhone 15 Pro Optical Focal-Length Wheel (0.5×, 24/28/35mm, 2×, 3×) & Flip
@@ -693,7 +1012,7 @@ public final class MinimalViewController: UIViewController {
         var flipCfg = UIButton.Configuration.plain()
         flipCfg.image = UIImage(
             systemName: "arrow.triangle.2.circlepath.camera.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
         )
         flipCfg.baseForegroundColor = .white
         flipButton.configuration = flipCfg
@@ -710,45 +1029,39 @@ public final class MinimalViewController: UIViewController {
         view.addSubview(lensRowStack)
 
         NSLayoutConstraint.activate([
-            lensPill.heightAnchor.constraint(equalToConstant: 44),
+            lensPill.heightAnchor.constraint(equalToConstant: 42),
             lensStack.leadingAnchor.constraint(equalTo: lensPill.contentView.leadingAnchor, constant: 6),
             lensStack.trailingAnchor.constraint(equalTo: lensPill.contentView.trailingAnchor, constant: -6),
             lensStack.centerYAnchor.constraint(equalTo: lensPill.contentView.centerYAnchor),
 
-            flipPill.widthAnchor.constraint(equalToConstant: 44),
-            flipPill.heightAnchor.constraint(equalToConstant: 44),
+            flipPill.widthAnchor.constraint(equalToConstant: 42),
+            flipPill.heightAnchor.constraint(equalToConstant: 42),
             flipButton.topAnchor.constraint(equalTo: flipPill.contentView.topAnchor),
             flipButton.bottomAnchor.constraint(equalTo: flipPill.contentView.bottomAnchor),
             flipButton.leadingAnchor.constraint(equalTo: flipPill.contentView.leadingAnchor),
             flipButton.trailingAnchor.constraint(equalTo: flipPill.contentView.trailingAnchor),
 
             lensRowStack.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            lensRowStack.bottomAnchor.constraint(equalTo: bottomDock.topAnchor, constant: -14)
+            lensRowStack.bottomAnchor.constraint(equalTo: captureRowStack.topAnchor, constant: -12)
         ])
 
         populateAvailableLensButtons()
     }
 
-    /// Populates iPhone 15 Pro-style focal stops: 0.5× (Ultra-Wide), 1× (cycles 24/28/35mm), 2× (48mm Wide crop), 3× (Telephoto).
     private func populateAvailableLensButtons() {
         for subview in lensStack.arrangedSubviews {
             lensStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
         lensWheelButtons.removeAll()
-        lensWheelChoices.removeAll()
 
         let available = Set(captureEngine.collectCapabilities().availableLenses.map(\.lens))
 
-        var stops: [(tag: Int, lens: LensChoice, title: String)] = []
-        if available.contains(.ultraWide) {
-            stops.append((0, .ultraWide, "0.5"))
-        }
-        stops.append((1, .wide, "1×"))     // Tap again when active to cycle 24mm -> 28mm -> 35mm!
-        stops.append((2, .wide, "2×"))     // 48mm optical-quality sensor crop on Wide lens
-        if available.contains(.telephoto) {
-            stops.append((3, .telephoto, "3×"))
-        }
+        var stops: [(tag: Int, title: String)] = []
+        if available.contains(.ultraWide) { stops.append((0, "0.5")) }
+        stops.append((1, "1×"))
+        stops.append((2, "2×"))
+        if available.contains(.telephoto) { stops.append((3, "3×")) }
 
         for stop in stops {
             let btn = UIButton(type: .system)
@@ -757,12 +1070,11 @@ public final class MinimalViewController: UIViewController {
             btn.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
                 btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
-                btn.heightAnchor.constraint(equalToConstant: 34)
+                btn.heightAnchor.constraint(equalToConstant: 32)
             ])
             styleLensButton(btn, title: stop.title, active: false)
             lensStack.addArrangedSubview(btn)
             lensWheelButtons.append(btn)
-            lensWheelChoices.append(stop.lens)
         }
     }
 
@@ -781,7 +1093,7 @@ public final class MinimalViewController: UIViewController {
         button.configuration = cfg
     }
 
-    // MARK: - Expandable Pro Cinema Controls Drawer (Exposure/180° + Optical A/B Rack Focus + WB)
+    // MARK: - Expandable Pro Cinema Controls Drawer
 
     private func setupProDrawer() {
         proDrawer.isHidden = true
@@ -822,7 +1134,6 @@ public final class MinimalViewController: UIViewController {
         proSecondaryStack.addArrangedSubview(proSecondaryLabel)
         proSecondaryStack.addArrangedSubview(proSecondarySlider)
 
-        // Optical Cinema Rack-Focus A <-> B Row
         styleMiniCapsule(focusSetAButton, title: "Set A", active: false)
         focusSetAButton.addTarget(self, action: #selector(didTapSetFocusA), for: .touchUpInside)
 
@@ -848,12 +1159,12 @@ public final class MinimalViewController: UIViewController {
 
         NSLayoutConstraint.activate([
             proDrawer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            proDrawer.bottomAnchor.constraint(equalTo: lensRowStack.topAnchor, constant: -12),
-            proDrawer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-            proDrawer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            proDrawer.bottomAnchor.constraint(equalTo: lensRowStack.topAnchor, constant: -10),
+            proDrawer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
+            proDrawer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
 
-            mainStack.topAnchor.constraint(equalTo: proDrawer.contentView.topAnchor, constant: 12),
-            mainStack.bottomAnchor.constraint(equalTo: proDrawer.contentView.bottomAnchor, constant: -12),
+            mainStack.topAnchor.constraint(equalTo: proDrawer.contentView.topAnchor, constant: 11),
+            mainStack.bottomAnchor.constraint(equalTo: proDrawer.contentView.bottomAnchor, constant: -11),
             mainStack.leadingAnchor.constraint(equalTo: proDrawer.contentView.leadingAnchor, constant: 14),
             mainStack.trailingAnchor.constraint(equalTo: proDrawer.contentView.trailingAnchor, constant: -14)
         ])
@@ -890,7 +1201,7 @@ public final class MinimalViewController: UIViewController {
         ])
     }
 
-    // MARK: - Gestures (Tap-to-Focus, Long-Press AE/AF Lock, Pinch-to-Zoom, Blackout Wake)
+    // MARK: - Gestures
 
     private func setupGestures() {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleViewfinderTap(_:)))
@@ -919,7 +1230,7 @@ public final class MinimalViewController: UIViewController {
         if isBlackoutActive {
             let t = buildTelemetry()
             let batt = t.batteryLevel >= 0 ? "\(Int((t.batteryLevel * 100).rounded()))%" : "--%"
-            let link = transport.isClientConnected ? "USB LIVE" : "USB READY"
+            let link = transport.isClientConnected ? "USB LIVE" : (captureEngine.isRecording ? "REC" : "USB READY")
             blackoutHintLabel.text = "\(link) · \(t.height)p\(t.fps) · \(batt) · Double-tap to wake"
             blackoutHintLabel.layer.removeAllAnimations()
             blackoutHintLabel.alpha = 1.0
@@ -970,7 +1281,157 @@ public final class MinimalViewController: UIViewController {
         }
     }
 
-    // MARK: - Native iOS Pull-Down Menus (Cinema Format / Apple Log / Stabilization / Scope)
+    // MARK: - Record Video & Click Picture Actions
+
+    @objc private func didTapRecordButton() {
+        impactMedium.impactOccurred()
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+
+        if captureEngine.isRecording {
+            recordButton.isRecordingActive = false
+            recTimerPill.isHidden = true
+            captureEngine.stopRecording { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch result {
+                    case .success(let thumb):
+                        self.notificationFeedback.notificationOccurred(.success)
+                        if let thumb { self.updateThumbnail(thumb) }
+                        self.showToast("Video Saved to Photos")
+                    case .failure(let error):
+                        self.notificationFeedback.notificationOccurred(.error)
+                        self.showToast("Save Failed: \(error.localizedDescription)")
+                    }
+                    self.refreshUI()
+                }
+            }
+        } else {
+            captureEngine.startRecording(interfaceOrientation: orientation) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        self.recordButton.isRecordingActive = true
+                        self.recTimerPill.isHidden = false
+                        self.recTimeLabel.text = "00:00"
+                    case .failure(let error):
+                        self.notificationFeedback.notificationOccurred(.error)
+                        self.showToast("Record Error: \(error.localizedDescription)")
+                    }
+                    self.refreshUI()
+                }
+            }
+        }
+    }
+
+    @objc private func didTapClickPictureButton() {
+        // If a countdown is already running, cancel it.
+        if countdownTimer != nil {
+            countdownTimer?.invalidate()
+            countdownTimer = nil
+            countdownLabel.alpha = 0
+            showToast("Timer Cancelled")
+            return
+        }
+
+        if selfTimerSeconds > 0 {
+            startPhotoCountdown(seconds: selfTimerSeconds)
+        } else {
+            executePhotoCapture()
+        }
+    }
+
+    private func startPhotoCountdown(seconds: Int) {
+        remainingCountdown = seconds
+        showCountdownNumber(remainingCountdown)
+        countdownTimer?.invalidate()
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.remainingCountdown -= 1
+            if self.remainingCountdown > 0 {
+                self.showCountdownNumber(self.remainingCountdown)
+            } else {
+                timer.invalidate()
+                self.countdownTimer = nil
+                self.countdownLabel.alpha = 0
+                self.executePhotoCapture()
+            }
+        }
+    }
+
+    private func showCountdownNumber(_ num: Int) {
+        impactLight.impactOccurred()
+        countdownLabel.text = "\(num)"
+        countdownLabel.alpha = 1.0
+        countdownLabel.transform = CGAffineTransform(scaleX: 1.35, y: 1.35)
+        UIView.animate(withDuration: 0.35, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.7) {
+            self.countdownLabel.transform = .identity
+        }
+    }
+
+    private func executePhotoCapture() {
+        impactMedium.impactOccurred()
+        animateShutterBlink()
+
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .portrait
+        captureEngine.capturePhoto(
+            flashMode: photoFlashMode,
+            preferProRAW: preferProRAW,
+            interfaceOrientation: orientation
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let image):
+                    self.notificationFeedback.notificationOccurred(.success)
+                    if let image { self.updateThumbnail(image) }
+                    let tag = (self.preferProRAW && self.captureEngine.isProRAWSupported) ? "ProRAW Photo Saved" : "Photo Saved to Photos"
+                    self.showToast(tag)
+                case .failure(let error):
+                    self.notificationFeedback.notificationOccurred(.error)
+                    self.showToast("Photo Error: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func animateShutterBlink() {
+        shutterFlashView.alpha = 0.85
+        UIView.animate(withDuration: 0.14) {
+            self.shutterFlashView.alpha = 0.0
+        }
+    }
+
+    private func updateThumbnail(_ image: UIImage) {
+        thumbnailButton.setImage(image, for: .normal)
+        thumbnailButton.transform = CGAffineTransform(scaleX: 0.82, y: 0.82)
+        UIView.animate(withDuration: 0.28, delay: 0, usingSpringWithDamping: 0.7, initialSpringVelocity: 0.8) {
+            self.thumbnailButton.transform = .identity
+        }
+    }
+
+    @objc private func didTapThumbnail() {
+        impactLight.impactOccurred()
+        if let url = URL(string: "photos-redirect://"), UIApplication.shared.canOpenURL(url) {
+            UIApplication.shared.open(url)
+        } else {
+            showToast("Captures are saved in your Photos app")
+        }
+    }
+
+    @objc private func didTapProRAWToggle() {
+        selectionFeedback.selectionChanged()
+        if !captureEngine.isProRAWSupported {
+            preferProRAW = false
+            showToast("ProRAW requires iPhone 12 Pro+ in Photo/HEVC mode")
+        } else {
+            preferProRAW.toggle()
+            showToast(preferProRAW ? "Apple ProRAW ON" : "Apple ProRAW OFF (HEIF)")
+        }
+        refreshUI()
+    }
+
+    // MARK: - Native iOS Pull-Down Menus
 
     private func rebuildFormatMenu() {
         let cfg = captureEngine.currentConfigSnapshot()
@@ -1092,6 +1553,51 @@ public final class MinimalViewController: UIViewController {
     private func rebuildMoreMenu() {
         let cfg = captureEngine.currentConfigSnapshot()
 
+        let flashOptions: [(String, AVCaptureDevice.FlashMode)] = [
+            ("Photo Flash: Off", .off),
+            ("Photo Flash: Auto", .auto),
+            ("Photo Flash: On", .on)
+        ]
+        let flashMenu = UIMenu(
+            title: "Photo Flash",
+            image: UIImage(systemName: photoFlashMode == .off ? "bolt.slash" : "bolt.fill"),
+            children: flashOptions.map { (title, mode) in
+                UIAction(title: title, state: photoFlashMode == mode ? .on : .off) { [weak self] _ in
+                    self?.selectionFeedback.selectionChanged()
+                    self?.photoFlashMode = mode
+                    self?.rebuildMoreMenu()
+                }
+            }
+        )
+
+        let timerOptions: [(String, Int)] = [
+            ("Self-Timer: Off", 0),
+            ("Self-Timer: 3 Seconds", 3),
+            ("Self-Timer: 10 Seconds", 10)
+        ]
+        let timerMenu = UIMenu(
+            title: "Photo Self-Timer",
+            image: UIImage(systemName: "timer"),
+            children: timerOptions.map { (title, sec) in
+                UIAction(title: title, state: selfTimerSeconds == sec ? .on : .off) { [weak self] _ in
+                    self?.selectionFeedback.selectionChanged()
+                    self?.selfTimerSeconds = sec
+                    self?.rebuildMoreMenu()
+                }
+            }
+        )
+
+        let micAction = UIAction(
+            title: cfg.audioEnabled ? "48 kHz Mic Audio: ON" : "48 kHz Mic Audio: MUTED",
+            image: UIImage(systemName: cfg.audioEnabled ? "mic.fill" : "mic.slash.fill")
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.selectionFeedback.selectionChanged()
+            self.captureEngine.applyAudioConfig(AudioConfigPayload(enabled: !cfg.audioEnabled, sampleRate: nil, channels: nil)) { _ in
+                DispatchQueue.main.async { self.rebuildMoreMenu(); self.refreshUI() }
+            }
+        }
+
         let stabOptions: [(String, StabilizationChoice)] = [
             ("Off (0-Frame Latency)", .off),
             ("Standard", .standard),
@@ -1173,7 +1679,10 @@ public final class MinimalViewController: UIViewController {
             self?.captureEngine.requestKeyframe(discontinuity: false)
         }
 
-        moreMenuButton.menu = UIMenu(title: "Cinema Tools", children: [
+        moreMenuButton.menu = UIMenu(title: "Pro Camera Tools", children: [
+            flashMenu,
+            timerMenu,
+            micAction,
             stabMenu,
             guideMenu,
             gridAction,
@@ -1183,7 +1692,7 @@ public final class MinimalViewController: UIViewController {
         ])
     }
 
-    // MARK: - Actions
+    // MARK: - Other Actions
 
     @objc private func didTapStatusPill() {
         impactLight.impactOccurred()
@@ -1218,8 +1727,6 @@ public final class MinimalViewController: UIViewController {
         }
     }
 
-    /// iPhone 15 Pro focal stop selector:
-    /// tag 0 = 0.5x Ultra-Wide, tag 1 = 1x Wide (cycles 24mm/28mm/35mm when tapped repeatedly!), tag 2 = 2x (48mm crop), tag 3 = 3x Telephoto.
     @objc private func didTapFocalStop(_ sender: UIButton) {
         selectionFeedback.selectionChanged()
         let current = captureEngine.currentConfigSnapshot()
@@ -1274,14 +1781,6 @@ public final class MinimalViewController: UIViewController {
         impactLight.impactOccurred()
         let readout = captureEngine.snapshotSensorReadout()
         captureEngine.applyTorch(TorchPayload(enabled: !readout.torchActive, level: 0.5)) { [weak self] _ in
-            DispatchQueue.main.async { self?.refreshUI() }
-        }
-    }
-
-    @objc private func didTapMicToggle() {
-        impactLight.impactOccurred()
-        let cfg = captureEngine.currentConfigSnapshot()
-        captureEngine.applyAudioConfig(AudioConfigPayload(enabled: !cfg.audioEnabled, sampleRate: nil, channels: nil)) { [weak self] _ in
             DispatchQueue.main.async { self?.refreshUI() }
         }
     }
@@ -1476,7 +1975,7 @@ public final class MinimalViewController: UIViewController {
         styleMiniCapsule(proModeButton, title: mode.rawValue.uppercased(), active: mode != .auto)
     }
 
-    // MARK: - OLED Blackout Mode (Zero Preview / Zero Blur / Zero Motion GPU Overhead)
+    // MARK: - OLED Blackout Mode
 
     @objc private func didTapBlackoutButton() {
         impactMedium.impactOccurred()
@@ -1497,10 +1996,13 @@ public final class MinimalViewController: UIViewController {
                 self.scopeMaskLayer.isHidden = true
                 self.scopeBorderLayer.isHidden = true
                 self.topBarStack.isHidden = true
+                self.audioMeterPill.isHidden = true
+                self.recTimerPill.isHidden = true
                 self.lockBadge.isHidden = true
                 self.telemetryCard.isHidden = true
                 self.proDrawer.isHidden = true
                 self.lensRowStack.isHidden = true
+                self.captureRowStack.isHidden = true
                 self.bottomDock.isHidden = true
                 self.focusReticle.alpha = 0
                 self.blackoutHintLabel.alpha = 0
@@ -1515,9 +2017,12 @@ public final class MinimalViewController: UIViewController {
                 self.previewLayer?.isHidden = false
                 self.gridLayer.isHidden = !self.isGridVisible
                 self.topBarStack.isHidden = false
+                self.audioMeterPill.isHidden = false
+                self.recTimerPill.isHidden = !self.captureEngine.isRecording
                 self.telemetryCard.isHidden = !self.isTelemetryExpanded
                 self.proDrawer.isHidden = !self.isProDrawerOpen
                 self.lensRowStack.isHidden = false
+                self.captureRowStack.isHidden = false
                 self.bottomDock.isHidden = false
                 self.blackoutHintLabel.alpha = 0
                 self.updatePreviewOrientation()
@@ -1565,15 +2070,30 @@ public final class MinimalViewController: UIViewController {
         }
     }
 
-    // MARK: - Telemetry & Live UI Sync
+    // MARK: - Timers, Audio VU Meter & Live UI Sync
 
-    private func startTelemetryTimer() {
+    private func startTimers() {
         telemetryTimer?.invalidate()
         telemetryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.sendTelemetryNow()
             if !self.isBlackoutActive {
                 self.refreshUI()
+            }
+        }
+
+        // Lightweight 15 Hz timer for smooth Audio VU meter & live REC 00:00 clock (idle in blackout).
+        meterAndRecTimer?.invalidate()
+        meterAndRecTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+            guard let self, !self.isBlackoutActive else { return }
+            let cfg = self.captureEngine.currentConfigSnapshot()
+            self.audioMeterView.update(level: self.captureEngine.currentAudioLevel, muted: !cfg.audioEnabled)
+            if self.captureEngine.isRecording {
+                let sec = Int(self.captureEngine.recordingDurationSec)
+                let mins = sec / 60
+                let rem = sec % 60
+                self.recTimeLabel.text = String(format: "%02d:%02d", mins, rem)
+                self.recDot.alpha = (Int(self.captureEngine.recordingDurationSec * 2) % 2 == 0) ? 1.0 : 0.3
             }
         }
     }
@@ -1713,7 +2233,16 @@ public final class MinimalViewController: UIViewController {
         }
         batteryIcon.image = UIImage(systemName: battSymbol, withConfiguration: symCfg)
 
-        // 4. AE/AF Lock / 180° Shutter Badge
+        // 4. Audio meter mic tint & REC pill
+        audioMeterIcon.image = UIImage(
+            systemName: t.audioEnabled ? "mic.fill" : "mic.slash.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        )
+        audioMeterIcon.tintColor = t.audioEnabled ? .systemTeal : UIColor.white.withAlphaComponent(0.45)
+        recTimerPill.isHidden = !captureEngine.isRecording
+        recordButton.isRecordingActive = captureEngine.isRecording
+
+        // 5. AE/AF Lock / 180° Shutter Badge
         let showLock = (t.shutterAngle180 || t.exposureMode != .auto || t.focusMode != .auto)
         lockBadge.isHidden = !showLock
         if showLock {
@@ -1733,7 +2262,7 @@ public final class MinimalViewController: UIViewController {
             lockBadgeButton.configuration = lcfg
         }
 
-        // 5. Expanded Telemetry Card
+        // 6. Expanded Telemetry Card
         if isTelemetryExpanded {
             let audioStr = t.audioEnabled ? "\(t.audioSampleRate / 1000)kHz PCM" : "Muted"
             telemetryTextLabel.text = String(
@@ -1748,7 +2277,7 @@ public final class MinimalViewController: UIViewController {
             )
         }
 
-        // 6. iPhone 15 Pro Optical Focal Wheel & Flip Button
+        // 7. iPhone 15 Pro Optical Focal Wheel & Flip Button
         let isFront = (t.activeLens == .front)
         for btn in lensWheelButtons {
             switch btn.tag {
@@ -1771,19 +2300,14 @@ public final class MinimalViewController: UIViewController {
         flipCfg?.baseForegroundColor = isFront ? .systemYellow : .white
         flipButton.configuration = flipCfg
 
-        // 7. Bottom Dock Icons
+        // 8. Bottom Utility Dock Icons
         configureDockIconButton(
             torchButton,
             symbol: t.torchActive ? "flashlight.on.fill" : "flashlight.off.fill",
             tint: t.torchActive ? .black : .white,
             highlightedBg: t.torchActive ? .systemYellow : nil
         )
-        configureDockIconButton(
-            micButton,
-            symbol: t.audioEnabled ? "mic.fill" : "mic.slash.fill",
-            tint: t.audioEnabled ? .systemTeal : UIColor.white.withAlphaComponent(0.55),
-            highlightedBg: t.audioEnabled ? UIColor.systemTeal.withAlphaComponent(0.18) : nil
-        )
+        configureDockTextButton(rawButton, title: "RAW", active: preferProRAW && captureEngine.isProRAWSupported)
         configureDockIconButton(
             proToggleButton,
             symbol: "slider.horizontal.3",
@@ -1852,6 +2376,9 @@ public final class MinimalViewController: UIViewController {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
+            if self.captureEngine.isRecording {
+                self.captureEngine.stopRecording { _ in }
+            }
             self.stopHorizonMotion()
             self.restoreBrightnessIfNeeded()
             self.captureEngine.handleEnterBackground()
@@ -1894,7 +2421,7 @@ extension MinimalViewController: UIGestureRecognizerDelegate {
         if isBlackoutActive { return true }
         guard let touched = touch.view else { return true }
         let interactiveContainers: [UIView] = [
-            topBarStack, lockBadge, telemetryCard, proDrawer, lensRowStack, bottomDock
+            topBarStack, audioMeterPill, recTimerPill, lockBadge, telemetryCard, proDrawer, lensRowStack, captureRowStack, bottomDock
         ]
         for container in interactiveContainers where !container.isHidden {
             if touched.isDescendant(of: container) {

@@ -3,6 +3,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import VideoToolbox
+import Photos
 import UIKit
 import os
 
@@ -270,12 +271,25 @@ public final class CameraCaptureEngine: NSObject {
     private let sessionQueue = DispatchQueue(label: "com.wirecam.capture.session", qos: .userInitiated)
     private let videoOutputQueue = DispatchQueue(label: "com.wirecam.capture.video", qos: .userInteractive)
     private let audioOutputQueue = DispatchQueue(label: "com.wirecam.capture.audio", qos: .userInteractive)
+    private let writerQueue = DispatchQueue(label: "com.wirecam.capture.writer", qos: .utility)
 
     private var videoInput: AVCaptureDeviceInput?
     private var audioInput: AVCaptureDeviceInput?
     private let videoOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
+    private let photoOutput = AVCapturePhotoOutput()
     private var activeVideoDevice: AVCaptureDevice?
+    private var inFlightPhotoProcessors: [ObjectIdentifier: PhotoCaptureProcessor] = [:]
+
+    // Local hardware video+audio recorder (ONLY active when user explicitly taps Record)
+    private var assetWriter: AVAssetWriter?
+    private var videoWriterInput: AVAssetWriterInput?
+    private var audioWriterInput: AVAssetWriterInput?
+    private var recordingURL: URL?
+    private var writerSessionStarted: Bool = false
+    private var _isRecording: Bool = false
+    private var _recordingStartTime: CFAbsoluteTime = 0
+    private var _audioLevelNormalized: Float = 0.0
 
     // Smooth optical rack-focus timer (runs on sessionQueue)
     private var rackFocusTimer: DispatchSourceTimer?
@@ -807,6 +821,331 @@ public final class CameraCaptureEngine: NSObject {
         return device.formats.contains { $0.supportedColorSpaces.contains(.HLG_BT2020) }
     }
 
+    public var isProRAWSupported: Bool {
+        photoOutput.isAppleProRAWSupported
+    }
+
+    public var isRecording: Bool {
+        os_unfair_lock_lock(&stateLock)
+        let active = _isRecording
+        os_unfair_lock_unlock(&stateLock)
+        return active
+    }
+
+    public var recordingDurationSec: TimeInterval {
+        os_unfair_lock_lock(&stateLock)
+        let active = _isRecording
+        let start = _recordingStartTime
+        os_unfair_lock_unlock(&stateLock)
+        guard active else { return 0 }
+        return max(0, CFAbsoluteTimeGetCurrent() - start)
+    }
+
+    public var currentAudioLevel: Float {
+        os_unfair_lock_lock(&stateLock)
+        let lvl = _audioLevelNormalized
+        os_unfair_lock_unlock(&stateLock)
+        return lvl
+    }
+
+    // MARK: - Pro Photo Capture (Click Picture: HEIF / JPEG / Apple ProRAW DNG)
+
+    public func capturePhoto(
+        flashMode: AVCaptureDevice.FlashMode,
+        preferProRAW: Bool,
+        interfaceOrientation: UIInterfaceOrientation,
+        completion: @escaping (Result<UIImage?, Error>) -> Void
+    ) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            guard self.captureSession.outputs.contains(self.photoOutput) else {
+                completion(.failure(CaptureEngineError.unsupportedControl("Photo output not available.")))
+                return
+            }
+
+            if let conn = self.photoOutput.connection(with: .video) {
+                if #available(iOS 17.0, *) {
+                    let angle = self.rotationAngle(for: interfaceOrientation)
+                    if conn.isVideoRotationAngleSupported(angle) {
+                        conn.videoRotationAngle = angle
+                    }
+                } else if conn.isVideoOrientationSupported {
+                    conn.videoOrientation = self.videoOrientation(for: interfaceOrientation)
+                }
+            }
+
+            let settings: AVCapturePhotoSettings
+            var isProRAWCapture = false
+
+            if preferProRAW && self.photoOutput.isAppleProRAWSupported {
+                self.photoOutput.isAppleProRAWEnabled = true
+                if let rawFormat = self.photoOutput.availableRawPhotoPixelFormatTypes.first(where: {
+                    AVCapturePhotoOutput.isAppleProRAWPixelFormat($0)
+                }) {
+                    let processedFormat: [String: Any] = self.photoOutput.availablePhotoCodecTypes.contains(.hevc)
+                        ? [AVVideoCodecKey: AVVideoCodecType.hevc]
+                        : [AVVideoCodecKey: AVVideoCodecType.jpeg]
+                    settings = AVCapturePhotoSettings(rawPixelFormatType: rawFormat, processedFormat: processedFormat)
+                    isProRAWCapture = true
+                } else {
+                    settings = self.makeStandardPhotoSettings()
+                }
+            } else {
+                if self.photoOutput.isAppleProRAWSupported {
+                    self.photoOutput.isAppleProRAWEnabled = false
+                }
+                settings = self.makeStandardPhotoSettings()
+            }
+
+            if self.photoOutput.supportedFlashModes.contains(flashMode) {
+                settings.flashMode = flashMode
+            }
+            settings.maxPhotoDimensions = self.photoOutput.maxPhotoDimensions
+
+            let processor = PhotoCaptureProcessor(isProRAW: isProRAWCapture) { [weak self] proc, result in
+                if let self {
+                    self.sessionQueue.async {
+                        self.inFlightPhotoProcessors.removeValue(forKey: ObjectIdentifier(proc))
+                    }
+                    self.delegate?.captureEngine(self, didEmitEvent: "photoCaptured", detail: isProRAWCapture ? "ProRAW" : "HEIF")
+                }
+                completion(result)
+            }
+            self.inFlightPhotoProcessors[ObjectIdentifier(processor)] = processor
+            self.photoOutput.capturePhoto(with: settings, delegate: processor)
+        }
+    }
+
+    private func makeStandardPhotoSettings() -> AVCapturePhotoSettings {
+        if photoOutput.availablePhotoCodecTypes.contains(.hevc) {
+            return AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+        }
+        return AVCapturePhotoSettings()
+    }
+
+    // MARK: - Local Hardware Video + Audio Recording (User-Triggered Record Button)
+
+    public func startRecording(
+        interfaceOrientation: UIInterfaceOrientation,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        writerQueue.async { [weak self] in
+            guard let self else { return }
+            guard !self.isRecording else {
+                completion(.success(()))
+                return
+            }
+
+            let cfg = self.currentConfigSnapshot()
+            let fileURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("WireCam_\(Int(Date().timeIntervalSince1970)).mov")
+            try? FileManager.default.removeItem(at: fileURL)
+
+            do {
+                let writer = try AVAssetWriter(outputURL: fileURL, fileType: .mov)
+
+                let is10Bit = (cfg.colorProfile == .appleLog || cfg.colorProfile == .hlgHDR)
+                let useHEVC = (cfg.encoding == .hevc || is10Bit)
+                var compressionProps: [String: Any] = [
+                    AVVideoAverageBitRateKey: max(12_000_000, Int(cfg.bitrateMbps * 1_000_000.0)),
+                    AVVideoExpectedSourceFrameRateKey: cfg.fps
+                ]
+                if useHEVC && is10Bit {
+                    compressionProps[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String
+                }
+
+                let videoSettings: [String: Any] = [
+                    AVVideoCodecKey: useHEVC ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+                    AVVideoWidthKey: cfg.width,
+                    AVVideoHeightKey: cfg.height,
+                    AVVideoCompressionPropertiesKey: compressionProps
+                ]
+
+                let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+                vInput.expectsMediaDataInRealTime = true
+                vInput.transform = self.recordingTransform(for: interfaceOrientation, isFront: cfg.lens == .front)
+                if writer.canAdd(vInput) {
+                    writer.add(vInput)
+                }
+
+                var aInput: AVAssetWriterInput?
+                if cfg.audioEnabled {
+                    let audioSettings: [String: Any] = [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: max(1, cfg.audioChannels),
+                        AVEncoderBitRateKey: 192_000
+                    ]
+                    let audioIn = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+                    audioIn.expectsMediaDataInRealTime = true
+                    if writer.canAdd(audioIn) {
+                        writer.add(audioIn)
+                        aInput = audioIn
+                    }
+                }
+
+                guard writer.startWriting() else {
+                    throw writer.error ?? CaptureEngineError.unsupportedControl("Unable to start video writer.")
+                }
+
+                self.assetWriter = writer
+                self.videoWriterInput = vInput
+                self.audioWriterInput = aInput
+                self.recordingURL = fileURL
+                self.writerSessionStarted = false
+
+                os_unfair_lock_lock(&self.stateLock)
+                self._isRecording = true
+                self._recordingStartTime = CFAbsoluteTimeGetCurrent()
+                os_unfair_lock_unlock(&self.stateLock)
+
+                self.delegate?.captureEngine(self, didEmitEvent: "recordingStarted", detail: "\(cfg.width)x\(cfg.height)@\(cfg.fps)")
+                completion(.success(()))
+            } catch {
+                try? FileManager.default.removeItem(at: fileURL)
+                completion(.failure(error))
+            }
+        }
+    }
+
+    public func stopRecording(completion: @escaping (Result<UIImage?, Error>) -> Void) {
+        writerQueue.async { [weak self] in
+            guard let self else { return }
+
+            os_unfair_lock_lock(&self.stateLock)
+            let wasRecording = self._isRecording
+            self._isRecording = false
+            os_unfair_lock_unlock(&self.stateLock)
+
+            guard wasRecording, let writer = self.assetWriter, let url = self.recordingURL else {
+                completion(.success(nil))
+                return
+            }
+
+            let started = self.writerSessionStarted
+            self.videoWriterInput?.markAsFinished()
+            self.audioWriterInput?.markAsFinished()
+            self.assetWriter = nil
+            self.videoWriterInput = nil
+            self.audioWriterInput = nil
+            self.recordingURL = nil
+            self.writerSessionStarted = false
+
+            guard started else {
+                writer.cancelWriting()
+                try? FileManager.default.removeItem(at: url)
+                completion(.success(nil))
+                return
+            }
+
+            writer.finishWriting { [weak self] in
+                guard writer.status == .completed else {
+                    let err = writer.error ?? CaptureEngineError.unsupportedControl("Video recording failed.")
+                    try? FileManager.default.removeItem(at: url)
+                    completion(.failure(err))
+                    return
+                }
+
+                // Generate quick first-frame thumbnail before saving and deleting temp file.
+                let thumb = Self.generateVideoThumbnail(for: url)
+                PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                    guard status == .authorized || status == .limited else {
+                        try? FileManager.default.removeItem(at: url)
+                        completion(.failure(CaptureEngineError.unsupportedControl("Photos permission required to save video.")))
+                        return
+                    }
+                    PHPhotoLibrary.shared().performChanges({
+                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+                    }) { success, error in
+                        try? FileManager.default.removeItem(at: url)
+                        if success {
+                            if let self {
+                                self.delegate?.captureEngine(self, didEmitEvent: "recordingSaved", detail: "Saved to Photos")
+                            }
+                            completion(.success(thumb))
+                        } else {
+                            completion(.failure(error ?? CaptureEngineError.unsupportedControl("Failed to save video to Photos.")))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func appendVideoSampleToWriter(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording else { return }
+        writerQueue.async { [weak self] in
+            guard let self, let writer = self.assetWriter, let vInput = self.videoWriterInput else { return }
+            guard writer.status == .writing else { return }
+            if !self.writerSessionStarted {
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                writer.startSession(atSourceTime: pts)
+                self.writerSessionStarted = true
+            }
+            if vInput.isReadyForMoreMediaData {
+                vInput.append(sampleBuffer)
+            }
+        }
+    }
+
+    private func appendAudioSampleToWriter(_ sampleBuffer: CMSampleBuffer) {
+        guard isRecording else { return }
+        writerQueue.async { [weak self] in
+            guard let self, let writer = self.assetWriter, let aInput = self.audioWriterInput else { return }
+            guard writer.status == .writing, self.writerSessionStarted else { return }
+            if aInput.isReadyForMoreMediaData {
+                aInput.append(sampleBuffer)
+            }
+        }
+    }
+
+    private static func generateVideoThumbnail(for url: URL) -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 240, height: 240)
+        if let cg = try? gen.copyCGImage(at: .zero, actualTime: nil) {
+            return UIImage(cgImage: cg)
+        }
+        return nil
+    }
+
+    private func rotationAngle(for orientation: UIInterfaceOrientation) -> CGFloat {
+        switch orientation {
+        case .portrait:           return 90
+        case .portraitUpsideDown: return 270
+        case .landscapeLeft:      return 180
+        case .landscapeRight:     return 0
+        default:                  return 90
+        }
+    }
+
+    private func videoOrientation(for orientation: UIInterfaceOrientation) -> AVCaptureVideoOrientation {
+        switch orientation {
+        case .portrait:           return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft:      return .landscapeLeft
+        case .landscapeRight:     return .landscapeRight
+        default:                  return .portrait
+        }
+    }
+
+    private func recordingTransform(for orientation: UIInterfaceOrientation, isFront: Bool) -> CGAffineTransform {
+        // Video frames arrive in native landscapeRight (0 deg). Rotate metadata transform so Photos plays upright.
+        switch orientation {
+        case .portrait:
+            return CGAffineTransform(rotationAngle: .pi / 2.0)
+        case .portraitUpsideDown:
+            return CGAffineTransform(rotationAngle: -.pi / 2.0)
+        case .landscapeLeft:
+            return CGAffineTransform(rotationAngle: .pi)
+        case .landscapeRight:
+            return .identity
+        default:
+            return isFront ? CGAffineTransform(rotationAngle: .pi / 2.0) : CGAffineTransform(rotationAngle: .pi / 2.0)
+        }
+    }
+
     // MARK: - Telemetry & Capability Queries
 
     public func collectCapabilities() -> DeviceCapabilities {
@@ -1003,6 +1342,18 @@ public final class CameraCaptureEngine: NSObject {
             if captureSession.canAddOutput(audioOutput) {
                 captureSession.addOutput(audioOutput)
             }
+        }
+
+        // 5b. Photo Output (for Click Picture / ProRAW still capture)
+        if !captureSession.outputs.contains(photoOutput) {
+            if captureSession.canAddOutput(photoOutput) {
+                captureSession.addOutput(photoOutput)
+            }
+        }
+        if let maxDims = videoDevice.activeFormat.supportedMaxPhotoDimensions.max(by: {
+            Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height)
+        }) {
+            photoOutput.maxPhotoDimensions = maxDims
         }
 
         // 6. Configure connection for native landscape sensor readout & Cinema stabilization mode
@@ -1373,14 +1724,25 @@ public final class CameraCaptureEngine: NSObject {
         transport.sendVideoPacket(packet, isRaw: true)
     }
 
-    // MARK: - Uncompressed 48 kHz 16-bit LE PCM Audio Pipeline
+    // MARK: - Uncompressed 48 kHz 16-bit LE PCM Audio Pipeline + Live Audio VU Meter
 
     private func handleAudioSample(_ sampleBuffer: CMSampleBuffer) {
         os_unfair_lock_lock(&stateLock)
         let enabled = config.audioEnabled && !isAudioInterrupted
         os_unfair_lock_unlock(&stateLock)
 
-        guard enabled, transport.isClientConnected else { return }
+        guard enabled else {
+            os_unfair_lock_lock(&stateLock)
+            _audioLevelNormalized = 0
+            os_unfair_lock_unlock(&stateLock)
+            return
+        }
+
+        // Feed local recorder if user actively started recording.
+        if isRecording {
+            appendAudioSampleToWriter(sampleBuffer)
+        }
+
         guard let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
               let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else {
             return
@@ -1403,6 +1765,35 @@ public final class CameraCaptureEngine: NSObject {
         let isSignedInt = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
         let isBigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
         let channels = Int(asbd.mChannelsPerFrame)
+
+        // Compute lightweight peak amplitude for Pro VU meter (samples strided by 4 for near-zero CPU cost).
+        var peak: Float = 0.0
+        if isSignedInt && asbd.mBitsPerChannel == 16 && !isBigEndian {
+            let count = dataLength / 2
+            let i16 = UnsafeRawPointer(rawPtr).assumingMemoryBound(to: Int16.self)
+            var idx = 0
+            while idx < count {
+                let v = abs(Float(i16[idx])) / 32768.0
+                if v > peak { peak = v }
+                idx += 4
+            }
+        } else if isFloat && asbd.mBitsPerChannel == 32 {
+            let count = dataLength / 4
+            let f32 = UnsafeRawPointer(rawPtr).assumingMemoryBound(to: Float.self)
+            var idx = 0
+            while idx < count {
+                let v = abs(f32[idx])
+                if v > peak { peak = v }
+                idx += 4
+            }
+        }
+        let db = 20.0 * log10(max(peak, 0.0001))
+        let normalized = max(0.0, min(1.0, (db + 55.0) / 55.0))
+        os_unfair_lock_lock(&stateLock)
+        _audioLevelNormalized = normalized
+        os_unfair_lock_unlock(&stateLock)
+
+        guard transport.isClientConnected else { return }
 
         let pcm16Data: Data
         if isSignedInt && asbd.mBitsPerChannel == 16 && !isBigEndian {
@@ -1576,6 +1967,12 @@ extension CameraCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVC
         from connection: AVCaptureConnection
     ) {
         if output === videoOutput {
+            // 1. Feed local hardware video recorder if user tapped Record.
+            if isRecording {
+                appendVideoSampleToWriter(sampleBuffer)
+            }
+
+            // 2. Feed USB low-latency stream if PC is connected.
             guard transport.isClientConnected else { return }
 
             if let encoder = self.encoder {
@@ -1598,5 +1995,79 @@ extension CameraCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVC
     ) {
         guard output === videoOutput, transport.isClientConnected else { return }
         transport.recordExternalVideoDrop()
+    }
+}
+
+// MARK: - PhotoCaptureProcessor (Saves HEIF / JPEG / Apple ProRAW DNG to Photos)
+
+private final class PhotoCaptureProcessor: NSObject, AVCapturePhotoCaptureDelegate {
+    private let isProRAW: Bool
+    private let completion: (PhotoCaptureProcessor, Result<UIImage?, Error>) -> Void
+    private var rawPhotoData: Data?
+    private var processedPhotoData: Data?
+    private var thumbnail: UIImage?
+
+    init(isProRAW: Bool, completion: @escaping (PhotoCaptureProcessor, Result<UIImage?, Error>) -> Void) {
+        self.isProRAW = isProRAW
+        self.completion = completion
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        if let error {
+            completion(self, .failure(error))
+            return
+        }
+        guard let data = photo.fileDataRepresentation() else { return }
+        if photo.isRawPhoto {
+            rawPhotoData = data
+        } else {
+            processedPhotoData = data
+            thumbnail = UIImage(data: data)
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: Error?) {
+        if let error {
+            completion(self, .failure(error))
+            return
+        }
+
+        let primaryData = rawPhotoData ?? processedPhotoData
+        guard let primaryData else {
+            completion(self, .failure(CaptureEngineError.unsupportedControl("No photo data captured.")))
+            return
+        }
+
+        if thumbnail == nil, let data = processedPhotoData ?? rawPhotoData {
+            thumbnail = UIImage(data: data)
+        }
+
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { [weak self] status in
+            guard let self else { return }
+            guard status == .authorized || status == .limited else {
+                self.completion(self, .failure(CaptureEngineError.unsupportedControl("Photos permission denied.")))
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges({
+                let request = PHAssetCreationRequest.forAsset()
+                if let rawData = self.rawPhotoData {
+                    let rawOpts = PHAssetResourceCreationOptions()
+                    rawOpts.uniformTypeIdentifier = "com.adobe.raw-image"
+                    request.addResource(with: .photo, data: rawData, options: rawOpts)
+                    if let altData = self.processedPhotoData {
+                        request.addResource(with: .alternatePhoto, data: altData, options: nil)
+                    }
+                } else {
+                    request.addResource(with: .photo, data: primaryData, options: nil)
+                }
+            }) { success, saveError in
+                if success {
+                    self.completion(self, .success(self.thumbnail))
+                } else {
+                    self.completion(self, .failure(saveError ?? CaptureEngineError.unsupportedControl("Failed to save photo.")))
+                }
+            }
+        }
     }
 }

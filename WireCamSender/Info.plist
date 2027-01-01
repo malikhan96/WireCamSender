@@ -17,15 +17,19 @@
 	<key>CFBundlePackageType</key>
 	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.2.0</string>
+	<string>1.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>WireCamSender accesses the camera to stream clean, uncompressed or low-latency encoded video frames directly over USB to your Windows PC. No video is recorded to this device.</string>
+	<string>WireCamSender accesses the camera to stream clean, ultra-low-latency video over USB to your PC and capture Pro photos or video when you press shutter or record.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>WireCamSender accesses the microphone to stream uncompressed 48 kHz PCM audio over USB alongside your camera feed. No audio is saved to this device.</string>
+	<string>WireCamSender accesses the microphone to stream uncompressed 48 kHz PCM audio over USB and record audio with your video clips.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>WireCamSender saves photos and recorded video clips to your Photos library when you tap the shutter or record button.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>WireCamSender saves your captured photos and videos into your iPhone Photos library.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
